@@ -147,6 +147,8 @@ const SourceStepSchema = TargetSchema.extend({
 });
 
 const START_AGAIN = "Run <code>/coworker connect</code> in Slack again for a new link.";
+/** A new link gets past a used or expired code, but not past a wrong setting (NIC-2707). */
+const ONCE_MORE = `${START_AGAIN} If that fails too, ask an admin to check the coworker's log.`;
 /** What to do about a failure that isn't the person's and a new link may not get past. */
 const LATER = "Try again later, or ask an admin to check the source.";
 /** The errors a source may send the browser back with (OAuth 2.0 and RFC 8707). No other is logged. */
@@ -245,7 +247,7 @@ async function afterSlack(request: AdminRequest, deps: ConnectDeps): Promise<Adm
   } catch (error) {
     if (!(error instanceof SignInError)) throw error;
     console.error("coworker: a connect sign-in with Slack failed:", error.message);
-    return failed(`Slack didn't confirm who you are. ${START_AGAIN}`, clear);
+    return failed(`Slack didn't confirm who you are. ${ONCE_MORE}`, clear);
   }
   const target = step.data.target;
   if (!safeEqual(person.userId, target.slackUserId)) {
@@ -372,7 +374,7 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
     if (error instanceof SourceUnansweredError) {
       return failed(`${label} didn't answer, so nothing was connected. ${LATER}`, clear);
     }
-    return failed(`${label} refused the sign-in, so nothing was connected. ${START_AGAIN}`, clear);
+    return failed(`${label} refused the sign-in, so nothing was connected. ${ONCE_MORE}`, clear);
   }
   try {
     await deps.grants.put(target.personId, target.source, target.slackUserId, grant);
