@@ -511,6 +511,36 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     expect(ticked()).toEqual(["generic", "security", "typescript", "react"]);
   });
 
+  it("keeps saying which rule packs yours started from when another card's save loads new ones", async () => {
+    const org = makeOrg({
+      availableRulePacks: ["generic", "security", "typescript", "react"].map((id) => ({
+        id,
+        title: `${id} pack`,
+        description: "",
+        mandatory: false,
+      })),
+    });
+    const theirs = ["generic", "security", "react"];
+    const sent = stubApi({
+      // Someone else ticked react meanwhile.
+      "POST /api/org/settings/repositories": { body: { ...org, selectedRulePacks: theirs } },
+      "POST /api/org/settings/rule-packs": { status: 409, body: { rulepacks: theirs } },
+    });
+    renderSettings(
+      <SettingsPage settings={[]} owner={true} login="alice" org={org} />,
+      "repositories",
+    );
+    const box = (name: RegExp) => screen.getByRole("checkbox", { name }) as HTMLInputElement;
+    fireEvent.click(box(/typescript/));
+    fireEvent.click(box(/acme\/api/));
+    fireEvent.click(screen.getByRole("button", { name: "Save repositories" }));
+    await screen.findByText("Saved repositories in scope.");
+    fireEvent.click(screen.getByRole("button", { name: "Save rule packs" }));
+    await screen.findByText(/Save again to keep them/);
+    expect(sent.at(-1)?.body).toMatchObject({ was: ["generic", "security"] });
+    expect([box(/typescript/).checked, box(/react/).checked]).toEqual([true, true]);
+  });
+
   it.each([
     ["nothing else", [], ["generic", "security"]],
     ["another ticked", ["react"], ["generic", "security", "react"]],
