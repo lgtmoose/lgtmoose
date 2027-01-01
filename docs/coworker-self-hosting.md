@@ -177,7 +177,7 @@ These steps delete the coworker's database, app and keys for good. If you may wa
 2. In `deploy/coworker`, run `docker compose down -v`. It deletes the containers, their logs and the database.
 3. In [your Slack apps](https://api.slack.com/apps), open the coworker's app and delete it, under **Basic Information**. Its messages stay in Slack.
 4. Revoke what was made for the coworker alone: the model's API key or the Bedrock user's AWS key, and each source's tokens ([where each comes from](coworker-revoke.md#what-the-coworker-holds)).
-5. Delete `secrets/`, `.env`, `coworker.config.json` and any `compose.override.yaml`, with the copies you kept of them, and every dump: a dump holds [what the coworker keeps](coworker-privacy.md) about people.
+5. Delete `secrets/`, `.env`, `coworker.config.json` and any `compose.override.yaml`, with the copies you kept of them, every dump, your list of forgets and any logs you saved. They name people, and a dump holds [what the coworker keeps](coworker-privacy.md) about them.
 6. Remove the host's proxy entry and its DNS name, if nothing else uses them.
 
 ## Using Bedrock

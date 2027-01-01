@@ -30,11 +30,11 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 
 Either the worker is failing, or Slack turned off the app's events after an outage. Slack does that when [more than 95% of deliveries fail within 60 minutes](https://docs.slack.dev/apis/events-api/), for an app that gets at least 1,000 events an hour. A large workspace can send that many, as the app gets an event for each change to anyone's profile. Commands and buttons don't use events, so they still work. Slack emails the app's owner; the coworker can't tell.
 
-1. Read the worker's log: `docker compose logs worker`, or its log group in CloudWatch. If it has errors, or the worker doesn't start, fix that first.
+1. Read the worker's log: `docker compose logs worker`, or its log group in CloudWatch. If it has errors, or the worker doesn't start, fix that first: it then answers the questions that waited.
 2. In [your Slack apps](https://api.slack.com/apps), open the app, choose **Event Subscriptions**, and follow the prompts to turn events on again. If they are on already, they aren't the cause.
 3. Mention the coworker to check.
 
-People have to ask again what they asked meanwhile. If someone's Slack account was deactivated meanwhile, their sign-ins to custom sources are still stored, unused. An admin runs `/coworker export` with their user id, which lists those sources, then `/coworker forget` with it, which deletes them and [the rest of what the coworker keeps about the person](coworker-privacy.md#export-and-delete). That doesn't tell the sources: ask each one's admin to end the access.
+If events were off, people have to ask again what they asked meanwhile. And if someone's Slack account was deactivated meanwhile, their sign-ins to custom sources are still stored, unused. An admin runs `/coworker export` with their user id, which lists those sources, then `/coworker forget` with it, which deletes them and [the rest of what the coworker keeps about the person](coworker-privacy.md#export-and-delete). That doesn't tell the sources: ask each one's admin to end the access.
 
 ## If you make the app again
 
