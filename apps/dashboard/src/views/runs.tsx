@@ -124,7 +124,19 @@ const COLUMNS: readonly Column<Run>[] = [
     heading: "Decision",
     cell: (run) => (run.decision === undefined ? "—" : <Decision run={run} />),
   },
-  { key: "files", heading: "Files", cell: files },
+  {
+    key: "files",
+    heading: "Files",
+    cell: (run) => (
+      <>
+        {files(run)}
+        {/* Only on a card, which has no heading to say it. */}
+        <span className="list__unit">
+          {(run.filesTotal ?? run.filesDone) === 1 ? " file" : " files"}
+        </span>
+      </>
+    ),
+  },
   {
     key: "took",
     heading: "Took",

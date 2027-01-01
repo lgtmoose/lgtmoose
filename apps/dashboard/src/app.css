@@ -3093,7 +3093,8 @@ td .badge {
   overflow-wrap: anywhere;
 }
 
-.filters__sort {
+.filters__sort,
+.list__unit {
   display: none;
 }
 
@@ -3147,6 +3148,7 @@ td .badge {
   .filters:not(:has(+ .callout)) > .btn {
     position: relative;
     z-index: 1;
+    align-self: flex-end;
     margin: 0 0 -43px auto;
   }
 
@@ -3254,8 +3256,9 @@ td .badge {
   }
 
   .list .raised-cell {
-    flex-direction: row;
-    gap: var(--space-2);
+    flex-flow: row wrap;
+    gap: 0 var(--space-2);
+    white-space: normal;
   }
 
   /* Ends the line: what follows starts the next. */
@@ -3322,8 +3325,8 @@ td .badge {
     order: 4;
   }
 
-  .list .list__files::after {
-    content: " files";
+  .list .list__unit {
+    display: inline;
   }
 
   .list .list__providers {
@@ -3394,6 +3397,11 @@ td .badge {
 
   .list .list__raised {
     grid-row: 2;
+  }
+
+  .list .raised-cell {
+    justify-content: flex-end;
+    text-align: right;
   }
 
   .list .list__severity ~ .list__pr a + a {
