@@ -106,27 +106,36 @@ The admin page is at `https://coworker.example.com/admin`, and people connect to
 
 ## Running it day to day
 
-- **Upgrading:** pull the new release, then run `docker compose up -d --build`. The worker applies any new migrations when it starts.
+- **Upgrading:** save the logs (see Logs), pull the new release, then run `docker compose up -d --build`. The worker applies any new migrations when it starts.
 - **Stopping:** `docker compose stop`. The worker lets the turn under way finish and starts no other. A turn cut short anyway runs again once its lease runs out.
 - **Changing a secret or the config:** write the new secret with `sudo tee`, as in step 5, or edit the config, then run `docker compose restart chat worker`. The services read both when they start. The database password is the exception: Postgres set it when it first created its data. To change it, or to replace every credential after a leak, follow [Revoking the coworker's credentials](coworker-revoke.md#under-docker-compose).
-- **Logs:** `docker compose logs chat worker`. When the coworker says something went wrong, the worker's log has a line with the step that failed and the kind of error, never anyone's text. The worker's metrics are lines in its log in CloudWatch's embedded metric format. The logs name Slack user and channel ids in some lines. Docker keeps up to about 50 MB of them for each service, the oldest dropped first, with no limit on age. `docker compose down` removes the containers and their logs and keeps the database; `docker compose up -d` starts them again. To send the logs elsewhere, set `logging` for the services in a `compose.override.yaml`.
-- **Backups:** the Postgres data is in the `coworker_postgres` volume. Back it up outside the checkout, readable by you alone, for example `(umask 077; docker compose exec -T postgres pg_dump -U coworker coworker > ~/coworker-$(date +%F).sql)`. Keep the dump as carefully as the database: it holds what [What the coworker keeps](coworker-privacy.md) lists. Nothing deletes a dump, so delete old ones yourself: a person the coworker was told to forget is still in each dump from before. Also keep a copy of `.env`, `coworker.config.json`, `secrets/` and, if you made one, `compose.override.yaml`. Keep it apart from the dumps: `secrets/coworker-grant-key` opens the sign-ins and webhook secrets in them, and without it everyone has to connect again.
+- **Logs:** `docker compose logs chat worker`. When the coworker says something went wrong, the worker's log has a line with the step that failed and the kind of error, never anyone's text. The worker's metrics are lines in its log in CloudWatch's embedded metric format. The logs name Slack user and channel ids in some lines. Docker keeps up to about 50 MB of them for each service, the oldest dropped first, with no limit on age. `docker compose down` removes the containers and their logs and keeps the database; `docker compose up -d` starts them again. An upgrade replaces the containers, which deletes their logs too. The logs are the only record of what to redo after [restoring a backup](#restoring-a-backup), so save them before each: `(umask 077; docker compose logs --no-log-prefix --timestamps chat worker > ~/coworker-logs-$(date -u +%F-%H%M).txt)`. They name people by Slack user id, so delete them with the dumps they go with. To send the logs elsewhere, set `logging` for the services in a `compose.override.yaml`.
+- **Backups:** the Postgres data is in the `coworker_postgres` volume. Back it up outside the checkout, readable by you alone, for example `(umask 077; docker compose exec -T postgres pg_dump -U coworker coworker > ~/coworker-$(date -u +%F-%H%M).sql)`, named with the time in UTC. A dump that was cut short, as when the disk is full, can still load with rows missing, so check that `tail -n 5` of the file shows `PostgreSQL database dump complete`. Keep the dump as carefully as the database: it holds what [What the coworker keeps](coworker-privacy.md) lists. Nothing deletes a dump, so delete old ones yourself: a person the coworker was told to forget is still in each dump from before. Also keep a copy of `.env`, `coworker.config.json`, `secrets/` and, if you made one, `compose.override.yaml`. Keep it apart from the dumps: `secrets/coworker-grant-key` opens the sign-ins and webhook secrets in them, and without it everyone has to connect again.
 
 ### Restoring a backup
 
 A restored database is as it was when you made the dump. Started as usual, the coworker would at once answer questions that were open then and run routines deleted since, and a person it was told to forget would be back. So start it paused, and redo what changed first. Use the release that made the dump, or a newer one. Run the commands in `deploy/coworker`.
 
-1. If the old coworker still runs, an admin runs `/coworker pause` in Slack, then `/coworker people list` and `/coworker spend`, and keeps both replies. A few minutes later, stop it and save its logs, which say what was forgotten and changed since the dump ([the lines to look for](coworker-restore.md#1-pause-the-coworker)):
+1. Check that the dump is whole. This must print `PostgreSQL database dump complete`; if it doesn't, use another dump:
+
+   ```sh
+   tail -n 5 ~/coworker-<date>.sql
+   ```
+
+2. If the old coworker still answers in Slack, an admin runs `/coworker pause`, then `/coworker people list` and `/coworker spend`, and keeps both replies. Wait a few minutes, so that no answer is under way.
+3. If the old computer still works, stop the coworker there, save its logs and make a new dump, in case you need to go back. Do this even if the coworker is broken or already stopped. Later steps delete its database, and can delete its logs:
 
    ```sh
    docker compose stop chat worker
-   (umask 077; docker compose logs --no-log-prefix chat worker > ~/coworker-logs.txt)
+   (umask 077; docker compose logs --no-log-prefix --timestamps chat worker > ~/coworker-before-restore-logs.txt)
+   docker compose up -d --wait postgres
+   (umask 077; docker compose exec -T postgres pg_dump -U coworker coworker > ~/coworker-before-restore.sql)
    ```
 
-   Also make a new dump of its database, as above, in case you need to go back.
+   Find [the lines that say what was forgotten and changed](coworker-restore.md#1-pause-the-coworker), from the time of the dump you restore on, in these logs and in the ones you saved at each upgrade since. Each line starts with its time in UTC. If the logs don't reach back to the dump, they can't show everyone forgotten since: ask the admins whom they told the coworker to forget, or use a newer dump.
 
-2. On a new computer, put the copies of `.env`, `coworker.config.json`, `secrets/` and `compose.override.yaml` in `deploy/coworker`, and give the files their owners and modes, as in [step 1](#1-set-the-settings-and-the-config) and [step 2](#2-write-the-secrets). Make sure the old computer's coworker never starts again, and point your host name at the new one.
-3. Put the dump in an empty database, and pause the coworker in it. This deletes what the database holds now:
+4. On a new computer, put the copies of `.env`, `coworker.config.json`, `secrets/` and `compose.override.yaml` in `deploy/coworker`, and give the files their owners and modes, as in [step 1](#1-set-the-settings-and-the-config) and [step 2](#2-write-the-secrets). Make sure the old computer's coworker never starts again, and point your host name at the new one.
+5. Put the dump in an empty database, and pause the coworker in it. This deletes what the database holds now:
 
    ```sh
    docker compose up -d --wait postgres
@@ -138,9 +147,9 @@ A restored database is as it was when you made the dump. Started as usual, the c
 
    The last command prints `INSERT 0 1`, or `INSERT 0 0` if the coworker was paused when you made the dump. If any command fails, don't go on.
 
-4. Run `docker compose up -d --build`. The worker applies any newer migrations. The admin page says that the coworker is paused.
-5. While it's paused, do again what was done since the dump: first each forget, then the changes to channels, writes and people, then the routines, their webhooks and the sign-ins that people disconnected. [After the restore](coworker-restore.md#after-the-restore) says how for each, and what to do about the month's spend.
-6. An admin runs `/coworker resume`, and asks it one question.
+6. Run `docker compose up -d --build`. The worker applies any newer migrations. The admin page says that the coworker is paused.
+7. While it's paused, do again what was done since the dump: first each forget, then the changes to channels, writes and people, then the routines, their webhooks and the sign-ins that people disconnected. [After the restore](coworker-restore.md#after-the-restore) says how for each, and what to do about the month's spend.
+8. An admin runs `/coworker resume`, and asks it one question.
 
 Then delete the logs you saved, and the dump of the old database once you don't need it.
 
