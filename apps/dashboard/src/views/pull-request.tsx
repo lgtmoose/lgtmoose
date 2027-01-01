@@ -53,6 +53,10 @@ function Prose({ text }: { text: string }): ReactNode {
     ));
 }
 
+/** What a merged or closed pull request's page says, and the text copied from it for an agent. */
+export const CLOSED =
+  "This pull request is merged or closed, so LGTMoose won't review it unless it's reopened.";
+
 /** A run since the decision that may change it, or that ended without deciding anything. */
 function Newer({
   decision,
@@ -128,7 +132,7 @@ export function PullRequestStatus({
       ) : (
         <h2 className="pr-status__title">{unknown}</h2>
       )}
-      {closed ? <p>This pull request is merged or closed.</p> : undefined}
+      {closed ? <p>{CLOSED}</p> : undefined}
       {"failed" in runs ? (
         <p>{`The runs couldn't load, so there may be a newer one. ${runs.failed}`}</p>
       ) : (

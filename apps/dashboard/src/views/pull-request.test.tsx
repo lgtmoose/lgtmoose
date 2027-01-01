@@ -113,7 +113,8 @@ describe("a pull request's page", () => {
   });
 
   it("says when it's merged or closed, and that what's left was to do", () => {
-    const says = "This pull request is merged or closed.";
+    const says =
+      "This pull request is merged or closed, so LGTMoose won't review it unless it's reopened.";
     for (const decision of [DECISION, null, undefined]) {
       expect(show(decision, { findings: [FINDING], closed: true }).textContent).toContain(says);
       cleanup();

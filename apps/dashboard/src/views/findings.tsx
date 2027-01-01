@@ -23,7 +23,7 @@ import { usePage } from "../page.js";
 import type { Finding, PullRequestState } from "../types.js";
 import { Button, Card, PageHeader } from "../ui/kit.js";
 import { Ago, List, type Column, type Filter } from "./list.js";
-import { LatestRuns, PullRequestStatus, type PullRequestRuns } from "./pull-request.js";
+import { CLOSED, LatestRuns, PullRequestStatus, type PullRequestRuns } from "./pull-request.js";
 import { SeverityBadge } from "./review-badges.js";
 
 export interface FindingsReply {
@@ -370,6 +370,7 @@ export function Findings({
   const ackOrg = (of: string) => (multiTenant === true ? of.split("/")[0] : undefined);
   const onePr = repo !== undefined && pr !== undefined;
   const { decision, pullRequests } = reply;
+  const closed = pullRequests?.some((pull) => pull.closed === true) === true;
   // Answers given on this page, so Copy for agent matches what the page now shows without
   // fetching the list again: a declined finding is left out, a fixed one is marked claimed.
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answered>>(new Map());
@@ -483,14 +484,16 @@ export function Findings({
         <>
           <PullRequestStatus
             decision={decision}
-            closed={pullRequests?.some((pull) => pull.closed === true) === true}
+            closed={closed}
             findings={forAgent()}
             runs={runs ?? { runs: [] }}
           >
             <CopyForAgent
               url={pullRequestUrl(repo, pr)}
-              // The same markdown as `lgtmoose findings <repo>#<pr> --format md`.
+              // The same markdown as `lgtmoose findings <repo>#<pr> --format md`, under a line that
+              // says so when the pull request is closed.
               text={() =>
+                (closed ? `${CLOSED}\n\n` : "") +
                 agentFindingsMarkdown({
                   repo,
                   number: pr,
