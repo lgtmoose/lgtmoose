@@ -2084,6 +2084,11 @@ pre.body {
   min-width: 16em;
 }
 
+/* What people come to read: dark, as the text around it. */
+.list .learning-text {
+  color: var(--ink);
+}
+
 .proposed-cell {
   display: flex;
   flex-direction: column;
