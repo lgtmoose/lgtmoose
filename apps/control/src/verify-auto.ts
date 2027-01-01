@@ -23,8 +23,10 @@ import { verifyRunCommand, type VerifyRunRequest } from "./verify-run.js";
  * it's held to more than `@lgtmoose verify` is, both when it's recorded and again when prepare
  * starts (`automaticRunRefusal`), and whatever can't be read means no run.
  *
- * The pusher check stops bots and workflows that push as themselves. A coding agent that pushes
- * with a person's credentials is that person to GitHub, and passes.
+ * The pusher check is of the latest push only: it stops a head that a bot or a workflow pushed last
+ * as itself, not a bot's earlier commits once a person pushes on top, or a branch a person creates
+ * from them. A coding agent that pushes with a person's credentials is that person to GitHub, and
+ * passes.
  */
 
 const AUTOMATIC = "auto-";

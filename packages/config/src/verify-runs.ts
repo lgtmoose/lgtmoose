@@ -484,7 +484,7 @@ const triggerField = z
   .enum(VERIFY_TRIGGERS)
   .optional()
   .describe(
-    "What starts a verify run. command (the default): only @lgtmoose verify. after_review: also a clean review, once for each head and app, when the deployment sets verify.allowAfterReview. Code that perhaps no person has read then runs with the environment's credentials. Read from the tip of the base branch, and the default branch must say after_review too. The pull request's author and whoever pushed its head must be people with write access.",
+    "What starts a verify run. command (the default): only @lgtmoose verify. after_review: also a clean review, once for each head and app, when the deployment sets verify.allowAfterReview. Code that perhaps no person has read then runs with the environment's credentials. Read from the tip of the base branch, and the default branch must say after_review too. The pull request's author and whoever pushed its head must be people with write access. Only the latest push is checked, so commits a bot pushed before it run too.",
   );
 
 /** Whether a block asks for a run after a clean review (NIC-1987). */
