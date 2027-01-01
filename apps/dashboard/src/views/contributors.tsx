@@ -1,21 +1,14 @@
 import { useEffect, type ReactNode } from "react";
 import { SignedOut, api, errorText } from "../api.js";
-import { Table } from "../components.js";
-import {
-  authLabel,
-  expiryLabel,
-  lastUseLabel,
-  NOT_HERE,
-  payerLabel,
-  runsOnLabel,
-  when,
-} from "../format.js";
+import { RouteLink } from "../components.js";
+import { authLabel, count, when } from "../format.js";
 import { usePage } from "../page.js";
-import type { Contributors, CredentialStatus, OrphanedCredential, Waiting } from "../types.js";
-import { Badge, Button, Card, EmptyState, PageHeader } from "../ui/kit.js";
+import type { Contributors, OrphanedCredential, Waiting } from "../types.js";
+import { Button, Card, EmptyState, PageHeader } from "../ui/kit.js";
+import { othersPulls } from "./credential-status.js";
 import { OwnCredential, removeAccount } from "./own-accounts.js";
 import { CardStatus, takeAfterChange, useSendChange, type AfterChange } from "./own-credential.js";
-import { WaitingSection } from "./waiting.js";
+import { Team } from "./team.js";
 
 export interface ContributorsData {
   data: Contributors;
@@ -94,19 +87,32 @@ function Orphaned({
   );
 }
 
-/** A credential's provider in the table: its kind, and how many accounts the person has. */
-function providerCell({ providerId, auth, accounts }: CredentialStatus): string {
-  const kind = auth === undefined ? providerId : `${providerId} (${authLabel(auth)})`;
-  return accounts === undefined ? kind : `${kind}, ${accounts} accounts`;
+/** An owner's line about pull requests that wait on someone else's credentials. */
+function OthersWait({ data, waiting, waitingError }: ContributorsData): ReactNode {
+  const pulls = othersPulls(data, waiting).length;
+  if (pulls === 0 && waitingError === undefined) return undefined;
+  const wait =
+    pulls === 1
+      ? "1 pull request waits until its author stores credentials."
+      : `${count(pulls)} pull requests wait until their authors store credentials.`;
+  return (
+    <p>
+      {waitingError === undefined
+        ? wait
+        : "Couldn't check whether pull requests wait on someone else's credentials."}{" "}
+      <RouteLink route={{ page: "contributors", view: "team" }}>
+        {waitingError === undefined ? "See who to ask" : "See why"}
+      </RouteLink>
+    </p>
+  );
 }
 
-/** Who opened reviewed pull requests, their credentials' status, and your own credentials. */
+/** Your own credentials, or everyone else's status for an owner who asked for `view`. */
 export function ContributorsPage({
-  data,
-  waiting,
-  waitingError,
-  said,
-}: ContributorsData): ReactNode {
+  view,
+  ...props
+}: ContributorsData & { view?: "team" | undefined }): ReactNode {
+  const { data, said } = props;
   const page = usePage();
   const providers = data.providers ?? [];
   const orphaned = data.canChange ? (data.orphaned ?? []) : [];
@@ -123,84 +129,33 @@ export function ContributorsPage({
   if (!data.available) {
     return (
       <>
-        <PageHeader title="Contributors" />
+        <PageHeader title="Your credentials" />
         <EmptyState title="Not set up">
           People's own credentials aren't set up in this deployment.
         </EmptyState>
       </>
     );
   }
+  const owner = data.scope === "owner";
+  if (owner && view === "team") return <Team {...props} />;
+  const you = data.rows.find((row) => row.you);
   return (
     <>
       <PageHeader
-        title="Contributors"
-        description={`${
-          data.scope === "owner"
-            ? `Everyone who opened a pull request LGTMoose reviewed in ${data.ownerOrgs.join(", ")}'s repositories, and you, with a row per personal provider. As an owner you see each person's status, never a credential.`
-            : "Your own status, per personal provider. Owners of your organization see everyone's."
+        title="Your credentials"
+        description={`For reviews of your own pull requests, per personal provider. ${
+          owner
+            ? "Everyone else's status is under Team."
+            : "Owners of your organization see everyone's status, never a credential."
         } A token from claude setup-token lasts ${data.lifetimeDays} days; it's flagged from day ${data.warningDays}. API keys and access tokens show no expiry.`}
       />
-      <Table
-        headings={[
-          "Person",
-          "Provider",
-          "Paid by",
-          "Reviews run on",
-          "Stored",
-          "Expires",
-          "Last used",
-          "Last use",
-          "Cooling down",
-        ]}
-        rows={data.rows.flatMap((row) =>
-          row.credentials.map((credential) => {
-            const status = { ...row, ...credential };
-            return [
-              row.you ? `${row.login} (you)` : row.login,
-              providerCell(credential),
-              credential.payer === undefined ? "—" : <Badge>{payerLabel(credential.payer)}</Badge>,
-              runsOnLabel(status),
-              credential.token === "unavailable" ? NOT_HERE : when(credential.storedAt),
-              credential.token === "unavailable" ? (
-                NOT_HERE
-              ) : (
-                <span
-                  className={
-                    credential.expiry === "ok" || credential.expiry === undefined
-                      ? ""
-                      : "sev-should_fix"
-                  }
-                >
-                  {expiryLabel(credential.expiresAt, credential.expiry)}
-                </span>
-              ),
-              when(credential.lastUsedAt),
-              <span
-                className={
-                  credential.lastUse === undefined || credential.lastUse.outcome === "ok"
-                    ? ""
-                    : "sev-should_fix"
-                }
-              >
-                {lastUseLabel(credential.lastUse)}
-              </span>,
-              credential.coolingDownUntil === undefined ? (
-                "—"
-              ) : (
-                <span className="cell-badges">
-                  {`Until ${when(credential.coolingDownUntil)}`}
-                  <Badge tone="warning">{credential.coolingDownReason ?? "limit"}</Badge>
-                </span>
-              ),
-            ];
-          }),
-        )}
-      />
+      {owner ? <OthersWait {...props} /> : undefined}
       <div className="credentials">
         {providers.map((provider) => (
           <OwnCredential
             key={provider.providerId}
             data={data}
+            you={you}
             provider={provider}
             said={saidIn(provider.providerId)}
           />
@@ -209,8 +164,6 @@ export function ContributorsPage({
           <Orphaned data={data} orphaned={orphaned} said={saidIn(ORPHANED)} />
         )}
       </div>
-      {/* Owners: PRs turned away for their author's credentials (the access gate). */}
-      <WaitingSection data={waiting} loadError={waitingError} />
     </>
   );
 }

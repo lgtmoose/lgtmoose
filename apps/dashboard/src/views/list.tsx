@@ -1,5 +1,5 @@
 /**
- * The list on the Findings and Runs pages: filters, search and sorting, all kept in the address,
+ * The list on the Findings and Runs pages and Contributors' Team tab: filters, search and sorting, all kept in the address,
  * over the rows the API sent. The address is the only store, so a link shows someone else the same
  * list, and Back or a reload brings it back.
  */
@@ -33,15 +33,17 @@ export interface Filter<Row> {
   matches: (row: Row, value: string) => boolean;
 }
 
-interface ListProps<Row extends { id: string; repo: string }> {
+interface ListProps<Row extends { id: string; repo?: string }> {
   /** What a row is, such as "open finding". */
   noun: string;
   rows: readonly Row[];
   /** The most rows the API sends for this page: a list this long may be cut off. */
-  limit: number;
+  limit?: number;
   /** Which rows the API keeps when it cuts the list off, such as "most severe". */
-  kept: string;
-  repo: string | undefined;
+  kept?: string;
+  /** Whether choosing a repository loads its own rows: `repo`, once one is. */
+  byRepo?: boolean;
+  repo?: string | undefined;
   filters: readonly Filter<Row>[];
   search?: { label: string; text: (row: Row) => string };
   columns: readonly Column<Row>[];
@@ -67,7 +69,11 @@ export function Ago({ iso }: { iso: string | undefined }): ReactNode {
 }
 
 /** The repositories to choose from: every reviewed one, or those in the list until that's known. */
-function useRepositories(rows: readonly { repo: string }[], repo: string | undefined, on: boolean) {
+function useRepositories(
+  rows: readonly { repo?: string }[],
+  repo: string | undefined,
+  on: boolean,
+) {
   const [known, setKnown] = useState<readonly string[]>([]);
   useEffect(() => {
     if (!on) return undefined;
@@ -83,7 +89,11 @@ function useRepositories(rows: readonly { repo: string }[], repo: string | undef
       left = true;
     };
   }, [on]);
-  const names = new Set([...known, ...rows.map((row) => row.repo), ...(repo ? [repo] : [])]);
+  const names = new Set([
+    ...known,
+    ...rows.flatMap((row) => row.repo ?? []),
+    ...(repo ? [repo] : []),
+  ]);
   return [...names].sort((a, b) => a.localeCompare(b));
 }
 
@@ -131,11 +141,12 @@ function addressWith(changes: Readonly<Record<string, string | undefined>>): str
 /** How long typing pauses before the search goes in the address: browsers limit those changes. */
 const SEARCH_PAUSE_MS = 300;
 
-export function List<Row extends { id: string; repo: string }>({
+export function List<Row extends { id: string; repo?: string }>({
   noun,
   rows,
-  limit,
-  kept,
+  limit = Infinity,
+  kept = "first",
+  byRepo = false,
   repo: givenRepo,
   filters,
   search,
@@ -156,7 +167,7 @@ export function List<Row extends { id: string; repo: string }>({
   useLayoutEffect(() => () => window.clearTimeout(typing.current), []);
 
   const repo = givenRepo?.toLowerCase();
-  const pickRepo = card === undefined;
+  const pickRepo = byRepo && card === undefined;
   const repositories = useRepositories(rows, repo, pickRepo);
 
   const change = (key: string, value: string | undefined) => {

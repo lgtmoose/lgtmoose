@@ -21,10 +21,11 @@ import {
 } from "../format.js";
 import { usePage } from "../page.js";
 import { sectionOf } from "../setting-options.js";
-import type { CredentialStatus, Finding, Learning, Me, PullRequestState, Run } from "../types.js";
+import type { Finding, Learning, Me, PullRequestState, Run } from "../types.js";
 import { Button, EmptyState, PageHeader } from "../ui/kit.js";
 import { Section } from "../ui/section.js";
 import { loadContributors, type ContributorsData } from "./contributors.js";
+import { problemOf, waitingPulls, type Problem } from "./credential-status.js";
 import { loadFindings, type FindingsReply } from "./findings.js";
 import { useFreshDates } from "./list.js";
 import { LatestRuns } from "./pull-request.js";
@@ -148,6 +149,7 @@ interface Todo {
 }
 
 const CONTRIBUTORS = routePath({ page: "contributors" });
+const TEAM = routePath({ page: "contributors", view: "team" });
 const USAGE = routePath({ page: "usage" });
 const settingsPath = (section: SettingsSectionId): string =>
   routePath({ page: "settings", section });
@@ -217,32 +219,6 @@ function usageTodos(usage: UsageData, me: Me, owner: boolean): Todo[] {
   return [...capTodos(usage, me), ...cooldowns, ...warnings];
 }
 
-interface Problem {
-  /** It has stopped working, so reviews can't use it. */
-  broken: boolean;
-  /** After "credentials". */
-  says: string;
-}
-
-/** Whether the provider refused the credential stored now, not one removed or replaced since. */
-function isRefused({ token, storedAt, lastUsedAt, lastUse }: CredentialStatus): boolean {
-  if (lastUse?.outcome !== "refused" || token === "none") return false;
-  return storedAt === undefined || lastUsedAt === undefined || storedAt <= lastUsedAt;
-}
-
-/** What's wrong with a credential, if anything that new ones would fix. */
-function problemOf(credential: CredentialStatus): Problem | undefined {
-  const { expiry, expiresAt, runsOn } = credential;
-  if (expiry === "expired" || runsOn === "expired") return { broken: true, says: "expired" };
-  if (isRefused(credential)) return { broken: true, says: "were refused at their last use" };
-  if (expiry !== "soon") return undefined;
-  const day =
-    expiresAt === undefined
-      ? "soon"
-      : `on ${new Date(expiresAt).toLocaleDateString(undefined, { dateStyle: "medium" })}`;
-  return { broken: false, says: `expire ${day}` };
-}
-
 /** How many people a line names before it counts the rest. */
 const NAMED = 2;
 
@@ -261,7 +237,7 @@ function othersTodo(theirs: readonly (Problem & { login: string; providerId: str
       ...(broken ? { tone: "danger" } : {}),
       what: `${theirs.length === 1 ? `${login}'s ${providerId} credentials ${says}.` : many} Only they can store new ones.`,
       action: {
-        href: CONTRIBUTORS,
+        href: TEAM,
         label: "See who to ask",
         about: broken ? "credentials that stopped working" : "credentials that expire soon",
       },
@@ -296,7 +272,7 @@ function credentialTodos({ data, waiting, waitingError }: ContributorsData): Tod
       action: { href: CONTRIBUTORS, label: "Store new ones", about: providerId },
     }));
   const others = problems.filter(({ you }) => !you);
-  const pulls = waiting?.scope === "owner" && waiting.available ? waiting.pulls.length : 0;
+  const pulls = waitingPulls(waiting).length;
   return [
     ...own,
     ...othersTodo(others.filter(({ broken }) => broken)),
@@ -308,7 +284,7 @@ function credentialTodos({ data, waiting, waitingError }: ContributorsData): Tod
             key: "waiting",
             rank: "waiting on credentials",
             what: `${plural(pulls, "pull request waits", "pull requests wait")} until ${pulls === 1 ? "its author stores" : "their authors store"} credentials.`,
-            action: { href: CONTRIBUTORS, label: "See who to ask", about: "pull requests" },
+            action: { href: TEAM, label: "See who to ask", about: "pull requests" },
           } satisfies Todo,
         ]),
     ...(waitingError === undefined

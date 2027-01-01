@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { RouteLink } from "../components.js";
-import { routeTitle, type Route } from "../format.js";
-import { Button, PageHeader } from "../ui/kit.js";
+import { count, routePath, routeTitle, type Route } from "../format.js";
+import { Badge, Button, PageHeader } from "../ui/kit.js";
 import { groupLabelOf, menuPageOf, PAGE_LABELS } from "./nav.js";
 
 /**
@@ -56,8 +56,14 @@ export function Breadcrumbs({ route }: { route: Route }): ReactNode {
   );
 }
 
-/** The pages that are tabs of one another: a repository's or pull request's, and Learnings'. */
-function tabsOf(route: Route): { label: string; tabs: Route[] } | undefined {
+/** The pages that are tabs of one another: a repository's or pull request's, Learnings' and Contributors'. */
+function tabsOf(route: Route, team: boolean): { label: string; tabs: Route[] } | undefined {
+  if (route.page === "contributors" && team) {
+    return {
+      label: "Contributors",
+      tabs: [{ page: "contributors" }, { page: "contributors", view: "team" }],
+    };
+  }
   if (route.page === "learnings" || route.page === "bootstrap") {
     return {
       label: "Learnings",
@@ -82,14 +88,33 @@ function tabsOf(route: Route): { label: string; tabs: Route[] } | undefined {
   return undefined;
 }
 
-export function PageTabs({ route }: { route: Route }): ReactNode {
-  const found = tabsOf(route);
+/** A tab's text; `team`: how many of the team need to store credentials. */
+function tabText(tab: Route, team: number): ReactNode {
+  if (tab.page === "repos") return "Summary";
+  if (tab.page !== "contributors") return PAGE_LABELS[tab.page as keyof typeof PAGE_LABELS];
+  if (tab.view === undefined || team === 0) return routeTitle(tab);
+  return (
+    <>
+      {routeTitle(tab)}{" "}
+      <Badge tone="warning">{`${count(team)} ${team === 1 ? "needs" : "need"} attention`}</Badge>
+    </>
+  );
+}
+
+/** `team`: for an owner whose Contributors page shows one, how many need to store credentials. */
+export function PageTabs({ route, team }: { route: Route; team?: number | undefined }): ReactNode {
+  const found = tabsOf(route, team !== undefined);
   if (found === undefined) return undefined;
+  const here = routePath(route);
   return (
     <nav className="page-tabs" aria-label={found.label}>
       {found.tabs.map((tab) => (
-        <RouteLink key={tab.page} route={tab} current={tab.page === route.page}>
-          {tab.page === "repos" ? "Summary" : PAGE_LABELS[tab.page as keyof typeof PAGE_LABELS]}
+        <RouteLink
+          key={routePath(tab)}
+          route={tab}
+          current={tab.page === "learnings" ? tab.page === route.page : routePath(tab) === here}
+        >
+          {tabText(tab, team ?? 0)}
         </RouteLink>
       ))}
     </nav>

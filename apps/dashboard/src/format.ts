@@ -16,8 +16,8 @@ export type Route =
   | { page: "usage" }
   | { page: "acceptance" }
   | { page: "bootstrap" }
-  /** Who opened reviewed PRs, and their own Claude tokens (NIC-1231). */
-  | { page: "contributors" }
+  /** Your own credentials, and for an owner their `team`'s: who opened reviewed PRs (NIC-1231). */
+  | { page: "contributors"; view?: "team" }
   /** Runtime settings (NIC-1408): changed by org owners, read by everyone else. */
   | { page: "settings"; section?: SettingsSectionId }
   | { page: "extension"; extensionId: string; path: string; search: string }
@@ -174,7 +174,9 @@ export function parseRoute(
     case "/bootstrap":
       return { page: "bootstrap" };
     case "/contributors":
-      return { page: "contributors" };
+      return params.get("view") === "team"
+        ? { page: "contributors", view: "team" }
+        : { page: "contributors" };
     case "/settings": {
       const section = SETTINGS_SECTIONS.find((id) => id === params.get("section"));
       return section === undefined ? { page: "settings" } : { page: "settings", section };
@@ -202,10 +204,12 @@ export function routePath(route: Route): string {
     route.page === "welcome" ||
     route.page === "usage" ||
     route.page === "acceptance" ||
-    route.page === "bootstrap" ||
-    route.page === "contributors"
+    route.page === "bootstrap"
   ) {
     return `/${route.page}`;
+  }
+  if (route.page === "contributors") {
+    return route.view === undefined ? "/contributors" : `/contributors?view=${route.view}`;
   }
   if (route.page === "settings") {
     return route.section === undefined ? "/settings" : `/settings?section=${route.section}`;
@@ -252,7 +256,7 @@ export function routeTitle(route: Route): string | undefined {
     case "bootstrap":
       return "Learn from history";
     case "contributors":
-      return "Contributors";
+      return route.view === "team" ? "Team" : "Your credentials";
     case "settings":
       return "Settings";
     default:

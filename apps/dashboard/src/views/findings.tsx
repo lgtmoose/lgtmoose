@@ -512,6 +512,7 @@ export function Findings({
         rows={findings}
         limit={onePr ? DASHBOARD_LIST_LIMITS.prFindings : DASHBOARD_LIST_LIMITS.findings}
         kept="most severe"
+        byRepo
         repo={repo}
         filters={FILTERS}
         search={SEARCH}

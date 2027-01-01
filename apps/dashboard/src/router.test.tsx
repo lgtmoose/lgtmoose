@@ -612,6 +612,101 @@ describe("the sections of Settings", () => {
   });
 });
 
+describe("the tabs of Contributors", () => {
+  const person = (login: string, credential: object = {}) => ({
+    login,
+    you: login === "ada",
+    bot: false,
+    token: "stored",
+    runsOn: "own",
+    credentials: [{ providerId: "claude", token: "stored", runsOn: "own", ...credential }],
+  });
+  const answers = (owner: boolean) => ({
+    "GET /api/me": { body: { ...ME, ownerOrgs: owner ? ["acme"] : [] } },
+    "GET /api/contributors": {
+      body: {
+        scope: owner ? "owner" : "self",
+        ownerOrgs: owner ? ["acme"] : [],
+        available: true,
+        enabled: true,
+        canChange: true,
+        manage: "dashboard",
+        lifetimeDays: 365,
+        warningDays: 330,
+        providers: [
+          {
+            providerId: "claude",
+            harness: "claude-code",
+            authMethods: ["oauth-token"],
+            forms: [{ auth: "oauth-token", warning: "Token warning." }],
+            cli: [],
+            removeCommand: "",
+          },
+        ],
+        own: [{ providerId: "claude", accounts: [], canAdd: true, removed: 0 }],
+        rows: [
+          person("ada", { expiry: "expired" }),
+          ...(owner ? [person("bob", { expiry: "expired" }), person("cy")] : []),
+        ],
+      },
+    },
+    "GET /api/contributors/waiting": {
+      body: {
+        scope: "owner",
+        available: true,
+        pulls: [{ repo: "acme/api", number: 9, author: "dee", since: "2026-11-01T00:00:00Z" }],
+      },
+    },
+  });
+  const tabs = () => screen.queryByRole("navigation", { name: "Contributors" });
+  const token = () => screen.findByRole<HTMLInputElement>("textbox", { name: /Claude token/ });
+
+  it("say how many of an owner's team need attention, and keep no typed credential", async () => {
+    const sent = stubApi(answers(true));
+    window.history.replaceState(null, "", "/contributors");
+    start();
+    fireEvent.change(await token(), { target: { value: "sk-ant-oat01-test" } });
+    const team = await within(tabs()!).findByRole("link", { name: "Team 2 need attention" });
+    fireEvent.click(team);
+    expect(await screen.findByRole("heading", { level: 1, name: "Team" })).toBeTruthy();
+    expect(window.location.search).toBe("?view=team");
+    expect(document.title).toBe("Team · LGTMoose");
+    expect(document.body.innerHTML).not.toContain("sk-ant-oat01-test");
+    expect([...document.querySelectorAll("input")].map(({ value }) => value)).toEqual([""]);
+    // The same link, still focusable, and now the current one.
+    expect(team.getAttribute("aria-current")).toBe("page");
+    fireEvent.click(within(tabs()!).getByRole("link", { name: "Your credentials" }));
+    expect((await token()).value).toBe("");
+    go("/contributors?view=team");
+    await screen.findByRole("heading", { level: 1, name: "Team" });
+    go("/contributors");
+    expect((await token()).value).toBe("");
+    expect(sent.every(({ method }) => method === "GET")).toBe(true);
+  });
+
+  it("aren't there for anyone else, who sees their own at either address", async () => {
+    const sent = stubApi(answers(false));
+    window.history.replaceState(null, "", "/contributors?view=team");
+    start();
+    expect(await token()).toBeTruthy();
+    expect(document.title).toBe("Your credentials · LGTMoose");
+    expect(tabs()).toBeNull();
+    expect(sent.map(({ path }) => path)).toEqual(["/api/me", "/api/contributors"]);
+  });
+
+  it("have the first one in the account's menu", async () => {
+    stubApi({ ...answers(false), "GET /api/repos": { body: REPOS } });
+    window.history.replaceState(null, "", "/repos");
+    start();
+    await screen.findByRole("heading", { name: "Repositories" });
+    openMenu(within(account).getByRole("button", { name: "Account: ada" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Your credentials" }));
+    expect(await token()).toBeTruthy();
+    expect(window.location.pathname).toBe("/contributors");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
+
 describe("a change's message on the contributors page", () => {
   /** One person, you, with a Claude token stored. */
   const contributors = () => ({

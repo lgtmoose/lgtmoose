@@ -116,12 +116,14 @@ function emptyNote(loaded: Loaded | undefined): string {
 function Search({
   menu,
   sections,
+  parts,
   current,
   loaded,
   onDone,
 }: {
   menu: readonly NavGroup[];
   sections: readonly Place[];
+  parts: readonly Place[];
   current: string | undefined;
   loaded: Loaded | undefined;
   onDone: () => void;
@@ -142,6 +144,7 @@ function Search({
     failed ? { repos: [], pulls: [] } : searched,
     current,
     sections,
+    parts,
   );
   const places = groups.flatMap((group) => group.places);
   const empty = text.trim() === "";
@@ -255,6 +258,7 @@ function Search({
 export function GoTo({
   menu,
   sections,
+  parts,
   route,
   open,
   onOpenChange,
@@ -262,6 +266,8 @@ export function GoTo({
   menu: readonly NavGroup[];
   /** The sections of Settings. */
   sections: readonly Place[];
+  /** The parts of Contributors. */
+  parts: readonly Place[];
   route: Route | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -341,6 +347,7 @@ export function GoTo({
           <Search
             menu={menu}
             sections={sections}
+            parts={parts}
             current={current}
             loaded={loaded}
             onDone={() => {

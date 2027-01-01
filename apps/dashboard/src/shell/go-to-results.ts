@@ -115,7 +115,7 @@ function pullsOf(
 }
 
 /**
- * Where the text can go: pull requests it names, pages, repositories, sections of Settings, then
+ * Where the text can go: pull requests it names, pages and the `parts` of one, repositories, sections of Settings, then
  * those repositories' latest pull requests. Before anything is typed: the latest pull requests, then the rest.
  */
 export function placesFor(
@@ -124,6 +124,7 @@ export function placesFor(
   searched: Searched | undefined,
   current: string | undefined,
   sections: readonly Place[] = [],
+  parts: readonly Place[] = [],
 ): PlaceGroup[] {
   const text = typed.trim();
   const words = wordsOf(text);
@@ -142,7 +143,10 @@ export function placesFor(
   // The whole menu, always: it's short.
   const pageGroup: PlaceGroup = {
     label: "Pages",
-    places: pages.map(({ key, label, href, icon }) => ({ key: `page:${key}`, label, href, icon })),
+    places: [
+      ...pages.map(({ key, label, href, icon }) => ({ key: `page:${key}`, label, href, icon })),
+      ...(text === "" ? [] : matching(parts, words, ({ label }) => label)),
+    ],
     more: 0,
   };
   const repoGroup = group(

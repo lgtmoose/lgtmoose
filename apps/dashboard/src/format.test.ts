@@ -328,6 +328,9 @@ describe("the Contributors page (NIC-1231)", () => {
   it("has its own route", () => {
     expect(parseRoute("/contributors")).toEqual({ page: "contributors" });
     expect(routePath({ page: "contributors" })).toBe("/contributors");
+    expect(parseRoute("/contributors?view=team")).toEqual({ page: "contributors", view: "team" });
+    expect(routePath({ page: "contributors", view: "team" })).toBe("/contributors?view=team");
+    expect(parseRoute("/contributors?view=else")).toEqual({ page: "contributors" });
   });
 
   it("says how a token's last use went", () => {

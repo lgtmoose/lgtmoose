@@ -383,6 +383,12 @@ it("tells an owner how many accounts someone has", () => {
     runsOn: "own" as const,
     credentials: [credential],
   };
-  show(page([], {}, { rows: [row] }));
+  renderPage(
+    <ContributorsPage
+      view="team"
+      data={page([], {}, { scope: "owner", ownerOrgs: ["acme"], rows: [row] })}
+      waiting={undefined}
+    />,
+  );
   expect(screen.getByText("claude, 2 accounts")).toBeTruthy();
 });
