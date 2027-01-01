@@ -80,6 +80,9 @@ const CARDS = {
   },
 } satisfies Record<CardId, CardText>;
 
+const sameIds = (ids: ReadonlySet<string>, list: readonly string[]): boolean =>
+  ids.size === list.length && list.every((id) => ids.has(id));
+
 /**
  * The organization's cards, by the section of Settings each is in; none without `initial`. They
  * share one state, since every save answers with all of it, and one is saved at a time.
@@ -124,11 +127,9 @@ export function useOrgSettings({
   const [refused, setRefused] = useState<Partial<Record<CardId, { text: string }>>>({});
 
   if (state === undefined) return undefined;
-  const selectedPacks = packsDraft ?? new Set(state.selectedRulePacks);
-  const packsEdited =
-    packsDraft !== undefined &&
-    (packsDraft.size !== state.selectedRulePacks.length ||
-      state.selectedRulePacks.some((id) => !packsDraft.has(id)));
+  const { selectedRulePacks } = state;
+  const selectedPacks = packsDraft ?? new Set(selectedRulePacks);
+  const packsEdited = packsDraft !== undefined && !sameIds(packsDraft, selectedRulePacks);
   const changedRepos = state.repositories.flatMap(({ repo, enabled }) => {
     const wanted = repoEnabled[repo] ?? enabled;
     return wanted === enabled && !keptRepos.has(repo) ? [] : [{ repo, enabled: wanted }];
@@ -198,7 +199,26 @@ export function useOrgSettings({
     try {
       const res = await post("/api/org/settings/rule-packs", {
         rulepacks: [...selectedPacks],
+        was: selectedRulePacks,
       });
+      if (res.status === 409 && Array.isArray(res.body.rulepacks)) {
+        const stored = res.body.rulepacks as string[];
+        // The stored list, with what was ticked or unticked here done to it.
+        const mine = new Set([
+          ...stored.filter((id) => selectedPacks.has(id) || !selectedRulePacks.includes(id)),
+          ...[...selectedPacks].filter((id) => !selectedRulePacks.includes(id)),
+        ]);
+        setState((now) => now && { ...now, selectedRulePacks: stored });
+        setPacksDraft(mine);
+        refuse(
+          "packs",
+          setPackMsg,
+          sameIds(mine, stored)
+            ? "The rule packs were changed since this page loaded. This is the list now, and it has all your changes."
+            : "The rule packs were changed since this page loaded, so yours weren't saved. This is the new list with your changes. Save again to keep them.",
+        );
+        return;
+      }
       if (res.status >= 400) {
         refuse(
           "packs",

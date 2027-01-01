@@ -68,7 +68,11 @@ export interface SettingsStore {
     key: string,
     value: unknown,
     who: { login: string; source: "session" | "token" },
-    check: (overrides: Record<string, unknown>, stored: boolean) => string | undefined,
+    check: (
+      overrides: Record<string, unknown>,
+      stored: boolean,
+      before: unknown,
+    ) => string | undefined,
   ): Promise<{ refused: string } | { before: { value: unknown } | undefined }>;
 }
 

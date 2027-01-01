@@ -454,6 +454,63 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     ).toBe("false");
   });
 
+  it("keeps your ticks over the stored rule packs when they changed since the page loaded", async () => {
+    const org = makeOrg({
+      availableRulePacks: ["generic", "security", "typescript", "react", "node-api"].map((id) => ({
+        id,
+        title: `${id} pack`,
+        description: "",
+        mandatory: id === "generic" || id === "security",
+      })),
+      selectedRulePacks: ["generic", "security", "react"],
+    });
+    const store = (rulepacks: string[]) => ({
+      status: 409,
+      body: { error: "The rule packs were changed since this page loaded.", rulepacks },
+    });
+    const show = (rulepacks: string[]) => {
+      cleanup();
+      const sent = stubApi({ "POST /api/org/settings/rule-packs": store(rulepacks) });
+      renderSettings(
+        <SettingsPage settings={[]} owner={true} login="alice" org={org} />,
+        "repositories",
+      );
+      return sent;
+    };
+    const box = (id: string) =>
+      screen.getByRole("checkbox", { name: new RegExp(id) }) as HTMLInputElement;
+    const ticked = () => org.availableRulePacks.map(({ id }) => id).filter((id) => box(id).checked);
+    const save = () => fireEvent.click(screen.getByRole("button", { name: "Save rule packs" }));
+
+    // Someone ticked node-api meanwhile; here, typescript is ticked and react unticked.
+    const sent = show(["generic", "security", "react", "node-api"]);
+    fireEvent.click(box("typescript"));
+    fireEvent.click(box("react"));
+    save();
+    expect(await screen.findByText(/yours weren't saved.*Save again to keep them/)).toBeTruthy();
+    expect(ticked()).toEqual(["generic", "security", "typescript", "node-api"]);
+    save();
+    await waitFor(() => expect(sent).toHaveLength(2));
+    const bodies = sent.map(({ body }) => body as { rulepacks: string[]; was: string[] });
+    expect(bodies.map(({ was }) => was)).toEqual([
+      ["generic", "security", "react"],
+      ["generic", "security", "react", "node-api"],
+    ]);
+    expect([...(bodies[1]?.rulepacks ?? [])].sort()).toEqual([
+      "generic",
+      "node-api",
+      "security",
+      "typescript",
+    ]);
+
+    // They did the same, or this page's own save was stored and its answer lost.
+    show(["generic", "security", "react", "typescript"]);
+    fireEvent.click(box("typescript"));
+    save();
+    expect(await screen.findByText(/it has all your changes/)).toBeTruthy();
+    expect(ticked()).toEqual(["generic", "security", "typescript", "react"]);
+  });
+
   it("shows the sign-in when a card is saved after the session has ended (NIC-2722)", async () => {
     // Every request is answered 401.
     vi.stubGlobal("fetch", () => Promise.resolve(new Response("{}", { status: 401 })));

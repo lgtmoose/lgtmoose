@@ -1,5 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -166,6 +167,19 @@ describe("org settings, members, ticket creds, and usage headroom snapshot (NIC-
       perRepoMonthlyUsd: 60,
       overageCapUsd: 100,
     });
+    // At the same instant, each save keeps the other's.
+    await Promise.all([
+      updateTenantSpendLimits(db, TENANT_A, { monthlyUsd: 275.005 }),
+      updateTenantSpendLimits(db, TENANT_A, { perRepoMonthlyUsd: null, overageEnabled: false }),
+      updateTenantSpendLimits(db, TENANT_A, { overageCapUsd: 110 }),
+    ]);
+    const [{ limits } = {}] = await db.select().from(tenants).where(eq(tenants.id, TENANT_A));
+    expect(limits).toEqual({ monthlyUsd: 275.01, overageCapUsd: 110, overageEnabled: false });
+    await updateTenantSpendLimits(db, TENANT_A, {
+      monthlyUsd: 250,
+      perRepoMonthlyUsd: 60,
+      overageCapUsd: 100,
+    });
 
     const now = new Date("2026-12-14T15:00:00Z"); // Monday (working day)
     await withTenant(db, TENANT_A, async (tx) => {
@@ -221,7 +235,6 @@ describe("org settings, members, ticket creds, and usage headroom snapshot (NIC-
 
     // When monthly remaining < burst bucket capacity, burst.remaining clamps to monthlyRemaining;
     // when monthlyRemaining == 0, ETAs move to next billing period start; when burst == 0, next working day.
-    const { eq } = await import("drizzle-orm");
     const { nextBillingPeriodStartUtc, nextWorkingDayStartUtc, upsertTenantPoolAllowance } =
       await import("./pooled-queue.js");
     const { tenantPoolAllowances } = await import("./schema.js");
