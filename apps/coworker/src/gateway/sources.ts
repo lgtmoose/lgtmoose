@@ -60,6 +60,36 @@ export interface TeamSourceConfig {
   readonly writeToken?: string;
 }
 
+/** Thrown when a source answers the team's token with 401: an admin must replace it (NIC-2686). */
+export class TeamTokenRefusedError extends Error {
+  /** As the 401 it stands for has it, for the log. */
+  readonly code = 401;
+  constructor(readonly source: string) {
+    super(`${source} refused the team's token.`);
+    this.name = "TeamTokenRefusedError";
+  }
+}
+
+/** A connection with the team's token, whose 401s, at any request, throw `TeamTokenRefusedError`. */
+async function connectAsTeam(
+  { name, url }: TeamSourceConfig,
+  token: string,
+  connect: Connect,
+): Promise<McpConnection> {
+  const refused = (error: unknown): never => {
+    throw isUnauthorized(error) ? new TeamTokenRefusedError(name) : error;
+  };
+  const headers = { authorization: `Bearer ${token}` };
+  const connection = await connect({ url, headers, timeoutMs: SOURCE_TIMEOUT_MS }).catch(refused);
+  return {
+    listTools: (cursor) => connection.listTools(cursor).catch(refused),
+    callTool: (tool, args, meta) => connection.callTool(tool, args, meta).catch(refused),
+    close: () => connection.close(),
+  };
+}
+
+type Connect = (options: HttpConnectionOptions) => Promise<McpConnection>;
+
 /** How long one request to a source may take. */
 export const SOURCE_TIMEOUT_MS = 30_000;
 
@@ -68,7 +98,10 @@ export const SOURCE_TIMEOUT_MS = 30_000;
  * results are labelled for the asker alone (`askerOnly`). Custom sources use each person's own
  * sign-in instead (`personalSources`).
  */
-export function teamSources(configs: readonly TeamSourceConfig[]): ToolSource[] {
+export function teamSources(
+  configs: readonly TeamSourceConfig[],
+  connect: Connect = connectHttp,
+): ToolSource[] {
   const names = new Set<string>();
   return configs.flatMap((config) => {
     if (names.has(config.name)) throw new Error(`The source ${config.name} is configured twice.`);
@@ -77,12 +110,7 @@ export function teamSources(configs: readonly TeamSourceConfig[]): ToolSource[] 
     if (token === undefined) return [];
     return createMcpSource({
       name: config.name,
-      connect: () =>
-        connectHttp({
-          url: config.url,
-          headers: { authorization: `Bearer ${token}` },
-          timeoutMs: SOURCE_TIMEOUT_MS,
-        }),
+      connect: () => connectAsTeam(config, token, connect),
       label: askerOnly(config.name),
     });
   });
@@ -94,19 +122,13 @@ export function teamSources(configs: readonly TeamSourceConfig[]): ToolSource[] 
  */
 export function teamWriters(
   configs: readonly TeamSourceConfig[],
-  connect: (options: HttpConnectionOptions) => Promise<McpConnection> = connectHttp,
+  connect: Connect = connectHttp,
 ): ReadonlyMap<string, () => Promise<McpConnection>> {
   const writers = new Map<string, () => Promise<McpConnection>>();
   for (const config of configs) {
     const { writeToken } = config;
     if (writeToken === undefined) continue;
-    writers.set(config.name, () =>
-      connect({
-        url: config.url,
-        headers: { authorization: `Bearer ${writeToken}` },
-        timeoutMs: SOURCE_TIMEOUT_MS,
-      }),
-    );
+    writers.set(config.name, () => connectAsTeam(config, writeToken, connect));
   }
   return writers;
 }

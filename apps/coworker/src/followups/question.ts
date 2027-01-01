@@ -12,6 +12,8 @@ export interface ChannelMessage {
   readonly user?: unknown;
   readonly bot_id?: unknown;
   readonly text?: unknown;
+  /** What the person typed, with its styles marked. */
+  readonly blocks?: unknown;
   readonly reply_count?: unknown;
   readonly reactions?: unknown;
 }
@@ -46,8 +48,9 @@ const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|$)/;
  * rules and no model: a person's message that holds a question, has waited two hours to a day,
  * and that no one has replied to, reacted to or spoken after for half an hour. Questions that one
  * person asks within half an hour count as one (NIC-2679): the first is picked, and none when one of
- * them may have been answered. A question that mentions someone waits for them, so it isn't picked.
- * A bot's message never is, so two bots can't set each other off.
+ * them may have been answered. A question that mentions someone waits for them, so it isn't picked,
+ * nor is one with struck-out text, whose asker went back to it (NIC-2680). A bot's message never is,
+ * so two bots can't set each other off.
  */
 export function unansweredQuestions(
   messages: readonly ChannelMessage[],
@@ -72,7 +75,10 @@ export function unansweredQuestions(
         (other) => other.user !== user && other.at > at && other.at - at <= ANSWER_WINDOW_MS,
       ));
   const pickable = ({ message, text }: Said) =>
-    message.subtype === undefined && !/<@|<!subteam/.test(text) && asks(text);
+    message.subtype === undefined &&
+    !/<@|<!subteam/.test(text) &&
+    asks(text) &&
+    !struckOut(message.blocks);
   const runs: { readonly first: Said; readonly questions: Said[] }[] = [];
   for (const said of people.filter(({ text }) => asks(text, 1)).sort((a, b) => a.at - b.at)) {
     const run = runs.findLast(({ first }) => first.user === said.user);
@@ -90,6 +96,16 @@ export function unansweredQuestions(
     )
     .sort((a, b) => a.at - b.at)
     .map(({ ts, user }) => ({ messageId: ts, userId: user }));
+}
+
+/** Whether any text in a message's blocks is struck out. */
+function struckOut(part: unknown): boolean {
+  if (Array.isArray(part)) return part.some(struckOut);
+  const { style, elements } = (part ?? {}) as {
+    style?: { strike?: unknown };
+    elements?: unknown;
+  };
+  return style?.strike === true || (Array.isArray(elements) && struckOut(elements));
 }
 
 /** Whether a message asks something, outside code, quotes and links. */

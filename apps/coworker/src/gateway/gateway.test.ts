@@ -185,7 +185,7 @@ describe("the tool gateway", () => {
       },
     ]);
     // The turn can name it (NIC-2243), when the run lists one of its tools.
-    expect(gateway.unanswered(run)).toEqual(["linear"]);
+    expect(gateway.unanswered(run)).toEqual([{ name: "linear", refused: false }]);
     const other = { ...run, allowedTools: ["sentry__get_issue"] };
     expect(gateway.unanswered(other)).toEqual([]);
   });

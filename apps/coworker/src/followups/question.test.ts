@@ -82,6 +82,21 @@ describe("unansweredQuestions (NIC-1982)", () => {
     expect(unansweredQuestions([toBen, second()], now)).toEqual([ago(160)]);
   });
 
+  it("skips a message with struck-out text (NIC-2680)", () => {
+    const withStyle = (style?: object) => {
+      const elements = [
+        { type: "emoji", name: "key" },
+        { type: "text", text: "How do I?", style },
+      ];
+      const section = { type: "rich_text_section", elements };
+      const list = { type: "rich_text_list", style: "bullet", elements: [section] };
+      return ask({ blocks: [{ type: "image" }, { type: "rich_text", elements: [list] }] });
+    };
+    expect(unansweredQuestions([withStyle({ strike: true })], now)).toEqual([]);
+    expect(unansweredQuestions([withStyle({ bold: true })], now)).toHaveLength(1);
+    expect(unansweredQuestions([withStyle()], now)).toHaveLength(1);
+  });
+
   it("skips a question someone else spoke after within half an hour, as that may answer it", () => {
     const said = (user: string, minutes: number, extra: Partial<ChannelMessage> = {}) =>
       ask({ user, ts: ago(minutes), text: "In the vault.", ...extra });

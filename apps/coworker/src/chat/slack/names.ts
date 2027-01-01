@@ -23,6 +23,7 @@ const NOT_SHOWN = new Set(["channel_not_found", "user_not_found", "user_not_visi
 
 export interface SlackNamesOptions {
   readonly peoplePerMinute?: number;
+  readonly channelsPerMinute?: number;
   /** Looks ids up in the order given, for a caller that gives the one that matters most first. */
   readonly firstMatters?: boolean;
 }
@@ -36,11 +37,15 @@ export interface SlackNamesOptions {
 export function createSlackNames(
   call: SlackCall,
   now: () => number = Date.now,
-  { peoplePerMinute = PEOPLE_PER_MINUTE, firstMatters = false }: SlackNamesOptions = {},
+  {
+    peoplePerMinute = PEOPLE_PER_MINUTE,
+    channelsPerMinute = CHANNELS_PER_MINUTE,
+    firstMatters = false,
+  }: SlackNamesOptions = {},
 ): SlackNames {
   const kept = new Map<string, Lookup>();
   const people = perMinute(peoplePerMinute, now);
-  const channels = perMinute(CHANNELS_PER_MINUTE, now);
+  const channels = perMinute(channelsPerMinute, now);
 
   const lookUp = (id: string): Lookup => {
     const lookup: Lookup = {

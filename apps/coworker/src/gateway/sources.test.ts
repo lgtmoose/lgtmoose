@@ -5,15 +5,18 @@ import type { Principal } from "../contracts/index.js";
 import { refusableGrants, unconnectedSources, type Grant } from "../grants/index.js";
 import {
   askerOnly,
+  createGateway,
   EXCLUDED_TOOLS,
   NotConnectedError,
   personalSources,
   SOURCE_TIMEOUT_MS,
   teamSources,
   teamWriters,
+  TeamTokenRefusedError,
   type HttpConnectionOptions,
   type McpConnection,
 } from "./index.js";
+import type { RunRecord } from "./gateway.js";
 
 const ana: Principal = {
   personId: "p-ana",
@@ -99,6 +102,57 @@ describe("team write connections (NIC-1898)", () => {
     expect(opened).toEqual([
       { url, headers: { authorization: "Bearer lin-write" }, timeoutMs: SOURCE_TIMEOUT_MS },
     ]);
+  });
+});
+
+describe("a team token that its source refuses (NIC-2686)", () => {
+  const url = new URL("https://mcp.linear.app/mcp");
+  const config = [{ name: "linear", url, token: "old", writeToken: "old-write" }] as const;
+  const unauthorized = async () => {
+    throw new StreamableHTTPError(401, "revoked: old");
+  };
+  const down = async () => {
+    throw new StreamableHTTPError(503, "down");
+  };
+  const open = (fail: () => Promise<never>) => async (): Promise<McpConnection> => ({
+    listTools: fail,
+    callTool: fail,
+    close: async () => undefined,
+  });
+
+  it("is told apart from a source that is down, when connecting and at each request", async () => {
+    for (const connect of [unauthorized, open(unauthorized)]) {
+      const [linear] = teamSources(config, connect);
+      await expect(linear?.listTools(ana)).rejects.toThrow(TeamTokenRefusedError);
+      await expect(linear?.call(ana, "get_issue", {})).rejects.toThrow(TeamTokenRefusedError);
+    }
+    await expect(teamWriters(config, unauthorized).get("linear")?.()).rejects.toThrow(
+      TeamTokenRefusedError,
+    );
+    for (const connect of [down, open(down)]) {
+      const [linear] = teamSources(config, connect);
+      await expect(linear?.listTools(ana)).rejects.toThrow("down");
+    }
+  });
+
+  it("is named to the model, without the source's words", async () => {
+    const run: RunRecord = {
+      runId: "r1",
+      turnId: "t1",
+      principal: ana,
+      allowedTools: ["linear__get_issue"],
+      expiresAt: "2999-01-01T00:00:00.000Z",
+    };
+    const [linear] = teamSources(config, unauthorized);
+    const gateway = createGateway({
+      sources: linear === undefined ? [] : [linear],
+      runs: { get: async () => run },
+      audit: { record: async () => undefined },
+      excluded: [],
+      log: () => undefined,
+    });
+    await gateway.listTools(run);
+    expect(gateway.unanswered(run)).toEqual([{ name: "linear", refused: true }]);
   });
 });
 
