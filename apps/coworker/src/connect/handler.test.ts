@@ -273,6 +273,7 @@ describe("handleConnect", () => {
     const { back } = await throughSlack(connect);
     expect(back.status).toBe(400);
     expect(back.body).not.toContain("nonce");
+    expect(back.body).toContain("If that fails too, ask an admin");
   });
 
   it("sends the right person to the source's sign-in with PKCE, its own state and the callback", async () => {
@@ -604,6 +605,7 @@ describe("handleConnect", () => {
       connect,
     );
     expect(response.status).toBe(400);
+    expect(response.body).toContain("If that fails too, ask an admin");
     expect(stored).toEqual([]);
   });
 
