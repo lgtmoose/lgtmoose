@@ -288,7 +288,7 @@ describe("around a page", () => {
     stubApi({
       "GET /api/me": { body: { ...ME, multiTenant: true, activeTenantId: "acme", tenants } },
       "GET /api/repos": { body: REPOS },
-      "GET /api/findings?repo=acme%2Fapi&number=7": { body: { findings: [] } },
+      "GET /api/findings?repo=acme%2Fapi&pr=7": { body: { findings: [] } },
       "GET /api/findings": { body: { findings: [] } },
       "POST /api/tenant": { body: { activeTenantId: "beta" } },
     });
