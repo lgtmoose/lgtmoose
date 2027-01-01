@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { openMenu, renderSettings, stubApi, stubRadixDom } from "../testing.js";
+import { fakeControls, openMenu, renderSettings, stubApi, stubRadixDom } from "../testing.js";
 import type { OrgSettingsState, Setting } from "../types.js";
 import { SettingsPage } from "./settings.js";
 
@@ -452,6 +452,48 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     expect(
       screen.getByRole("switch", { name: "New value for shadow" }).getAttribute("aria-checked"),
     ).toBe("false");
+  });
+
+  it("shows the sign-in when a card is saved after the session has ended (NIC-2722)", async () => {
+    // Every request is answered 401.
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response("{}", { status: 401 })));
+    const controls = fakeControls();
+    const { goTo } = renderSettings(
+      <SettingsPage settings={[]} owner={true} login="alice" org={makeOrg()} />,
+      "repositories",
+      controls,
+    );
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    const change = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const saves = [
+      () => {
+        fireEvent.click(screen.getByRole("checkbox", { name: /acme\/api/ }));
+        press("Save repositories");
+      },
+      () => press("Save rule packs"),
+      () => {
+        goTo("tickets");
+        change("Linear API key", "lin_api_test");
+        press("Save Linear credentials");
+      },
+      () => {
+        goTo("spend");
+        change("Monthly spend cap (USD)", "300");
+        press("Save spend caps");
+      },
+      () => {
+        goTo("access");
+        openMenu(screen.getByRole("combobox", { name: "Dashboard role for bob" }));
+        fireEvent.keyDown(screen.getByRole("option", { name: "Owner" }), { key: "Enter" });
+      },
+    ];
+    for (const [index, save] of saves.entries()) {
+      save();
+      // The router's reload is what shows the sign-in.
+      await waitFor(() => expect(controls.reloads).toBe(index + 1));
+      await waitFor(() => expect(screen.queryByText("Saving…")).toBeNull());
+    }
   });
 
   it("never renders org settings sections for non-owners", () => {

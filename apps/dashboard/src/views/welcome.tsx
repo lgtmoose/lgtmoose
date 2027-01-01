@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
-import { api, errorText, post } from "../api.js";
+import { api, post } from "../api.js";
 import { A, RouteLink } from "../components.js";
 import { when } from "../format.js";
+import { useChangeFailed } from "../page.js";
 import type { OnboardingState } from "../types.js";
 import { Badge, Button, EmptyState, PageHeader } from "../ui/kit.js";
 import { Section } from "../ui/section.js";
@@ -28,6 +29,7 @@ function bootstrapTone(status: string): "neutral" | "accent" | "warning" {
  * 4. One-click sample PR review trigger (or clear instructions when no PR is open)
  */
 export function WelcomePage({ state: initialState }: { state: OnboardingState }): ReactNode {
+  const changeFailed = useChangeFailed();
   const [state, setState] = useState<OnboardingState>(initialState);
   const [repoEnabled, setRepoEnabled] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(initialState.repositories.map((item) => [item.repo, item.enabled])),
@@ -92,7 +94,7 @@ export function WelcomePage({ state: initialState }: { state: OnboardingState })
       syncFromState(res.body as unknown as OnboardingState);
       setRepoMessage("Saved repositories in scope.");
     } catch (error) {
-      setRepoMessage(errorText(error));
+      await changeFailed(error, setRepoMessage);
     } finally {
       setSavingRepos(false);
     }
@@ -113,7 +115,7 @@ export function WelcomePage({ state: initialState }: { state: OnboardingState })
       if (nextState !== undefined) syncFromState(nextState);
       setPackMessage("Saved default rule packs.");
     } catch (error) {
-      setPackMessage(errorText(error));
+      await changeFailed(error, setPackMessage);
     } finally {
       setSavingPacks(false);
     }
@@ -144,7 +146,7 @@ export function WelcomePage({ state: initialState }: { state: OnboardingState })
         );
       }
     } catch (error) {
-      setBootstrapMessage(errorText(error));
+      await changeFailed(error, setBootstrapMessage);
     } finally {
       setStartingBootstrap(false);
     }
@@ -170,7 +172,7 @@ export function WelcomePage({ state: initialState }: { state: OnboardingState })
       if (nextState !== undefined) syncFromState(nextState);
       setSampleMessage(`Queued full review for ${pull.repo} #${pull.prNumber}.`);
     } catch (error) {
-      setSampleMessage(errorText(error));
+      await changeFailed(error, setSampleMessage);
     } finally {
       setTriggeringSample(false);
     }

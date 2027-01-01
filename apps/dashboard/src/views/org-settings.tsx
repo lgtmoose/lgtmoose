@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
-import { errorText, post, SignedOut } from "../api.js";
+import { post } from "../api.js";
 import { A, Table } from "../components.js";
 import { when } from "../format.js";
+import { useChangeFailed } from "../page.js";
 import type {
   OrgSettingsLinearTicketView,
   OrgSettingsMemberView,
@@ -36,9 +37,6 @@ function parseCapDraft(text: string): number | null | "invalid" {
 
 /** A cap as its field shows it: blank when it isn't set. */
 const capText = (cap: number | undefined): string => String(cap ?? "");
-
-/** Whether a save that threw may have been stored all the same: not when the API answered 401. */
-const mayBeStored = (error: unknown): boolean => !(error instanceof SignedOut);
 
 /** What a save says when there's nothing to send. */
 const NO_CHANGES = "No changes to save.";
@@ -93,6 +91,7 @@ export function useOrgSettings({
   initial?: OrgSettingsState | undefined;
   onTicketsChanged?: () => Promise<void> | void;
 }): Readonly<Record<OrgSection, Cards>> | undefined {
+  const changeFailed = useChangeFailed();
   const [state, setState] = useState<OrgSettingsState | undefined>(initial);
   // What's been edited and not saved, apart from `state`: a card's save empties only its own.
   const [repoEnabled, setRepoEnabled] = useState<Record<string, boolean>>({});
@@ -183,8 +182,10 @@ export function useOrgSettings({
       setKeptRepos(new Set());
       setRepoMsg("Saved repositories in scope.");
     } catch (error) {
-      if (mayBeStored(error)) keep();
-      refuse("repos", setRepoMsg, errorText(error));
+      await changeFailed(error, (why) => {
+        keep();
+        refuse("repos", setRepoMsg, why);
+      });
     } finally {
       setBusyKey(undefined);
     }
@@ -211,7 +212,7 @@ export function useOrgSettings({
       setPacksDraft(undefined);
       setPackMsg("Saved default rule packs.");
     } catch (error) {
-      refuse("packs", setPackMsg, errorText(error));
+      await changeFailed(error, (why) => refuse("packs", setPackMsg, why));
     } finally {
       setBusyKey(undefined);
     }
@@ -248,7 +249,7 @@ export function useOrgSettings({
       setLinearMsg("Saved encrypted Linear credentials.");
       await onTicketsChanged?.();
     } catch (error) {
-      refuse("linear", setLinearMsg, errorText(error));
+      await changeFailed(error, (why) => refuse("linear", setLinearMsg, why));
     } finally {
       setBusyKey(undefined);
     }
@@ -274,7 +275,7 @@ export function useOrgSettings({
       setLinearMsg("Removed Linear credentials.");
       await onTicketsChanged?.();
     } catch (error) {
-      refuse("linear", setLinearMsg, errorText(error));
+      await changeFailed(error, (why) => refuse("linear", setLinearMsg, why));
     } finally {
       setBusyKey(undefined);
     }
@@ -326,8 +327,10 @@ export function useOrgSettings({
       setOverageEnabled(undefined);
       setSpendMsg("Saved organization spend caps.");
     } catch (error) {
-      if (mayBeStored(error)) keep();
-      refuse("spend", setSpendMsg, errorText(error));
+      await changeFailed(error, (why) => {
+        keep();
+        refuse("spend", setSpendMsg, why);
+      });
     } finally {
       setBusyKey(undefined);
     }
@@ -356,7 +359,7 @@ export function useOrgSettings({
       setState(res.body as unknown as OrgSettingsState);
       setMemberMsg(`Updated ${member.login} to ${role}.`);
     } catch (error) {
-      refuse("members", setMemberMsg, errorText(error));
+      await changeFailed(error, (why) => refuse("members", setMemberMsg, why));
     } finally {
       setBusyKey(undefined);
     }

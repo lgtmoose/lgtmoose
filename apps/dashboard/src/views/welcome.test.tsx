@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { PageProvider } from "../page.js";
-import { stubApi } from "../testing.js";
+import { fakeControls, renderPage, stubApi } from "../testing.js";
 import type { OnboardingState } from "../types.js";
 import { WelcomePage } from "./welcome.js";
 
@@ -163,6 +163,28 @@ describe("WelcomePage onboarding wizard (NIC-1557)", () => {
       "/api/onboarding/bootstrap",
       "/api/onboarding/sample-review",
     ]);
+  });
+
+  it("shows the sign-in when a step is saved after the session has ended (NIC-2722)", async () => {
+    stubApi({
+      "POST /api/onboarding/repositories": { status: 401 },
+      "POST /api/onboarding/rule-packs": { status: 401 },
+      "POST /api/onboarding/bootstrap": { status: 401 },
+      "POST /api/onboarding/sample-review": { status: 401 },
+    });
+    const controls = fakeControls();
+    renderPage(<WelcomePage state={makeState()} />, controls);
+    const steps = [
+      "Save repositories",
+      "Save rule packs",
+      "Start review-history learning",
+      "Trigger sample review",
+    ];
+    for (const [index, name] of steps.entries()) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      // The router's reload is what shows the sign-in.
+      await waitFor(() => expect(controls.reloads).toBe(index + 1));
+    }
   });
 
   it("shows instructions when no open PRs exist and disables org edits for members", () => {

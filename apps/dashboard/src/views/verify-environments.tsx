@@ -7,7 +7,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText, send } from "../api.js";
 import { Table } from "../components.js";
 import { when } from "../format.js";
-import { usePage } from "../page.js";
+import { useChangeFailed, usePage } from "../page.js";
 import type { RepoSummary, VerifyEnvironment, VerifyEnvironmentsView } from "../types.js";
 import { Button, TextField } from "../ui/kit.js";
 import { FoundCard, useFormState, type CardText } from "./settings-sections.js";
@@ -717,7 +717,7 @@ function EnvironmentsPanel({
    */
   other: string | undefined;
 }): ReactNode {
-  const { reload } = usePage();
+  const changeFailed = useChangeFailed();
   const [environments, setEnvironments] = useState<VerifyEnvironment[]>([...initial]);
   const [sending, setSending] = useState(false);
   const busy = sending || other !== undefined;
@@ -765,11 +765,7 @@ function EnvironmentsPanel({
       }
       return body;
     } catch (error) {
-      if (error instanceof SignedOut) {
-        await reload();
-        return undefined;
-      }
-      setNotice({ ok: false, text: errorText(error) });
+      await changeFailed(error, (text) => setNotice({ ok: false, text }));
       return undefined;
     } finally {
       setSending(false);

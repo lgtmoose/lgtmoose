@@ -7,7 +7,7 @@ import {
 import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { SignedOut, api, errorText, post } from "../api.js";
+import { api, post } from "../api.js";
 import { A, PrLink, RouteLink } from "../components.js";
 import {
   answerRefusal,
@@ -19,7 +19,7 @@ import {
   routeTitle,
   severityLabel,
 } from "../format.js";
-import { usePage } from "../page.js";
+import { useChangeFailed } from "../page.js";
 import type { Finding, PullRequestState } from "../types.js";
 import { Button, Card, PageHeader } from "../ui/kit.js";
 import { Ago, List, type Column, type Filter } from "./list.js";
@@ -59,7 +59,7 @@ export function AnswerControls({
   finding: Finding;
   onAnswered: (outcome: Answer["outcome"]) => void;
 }): ReactNode {
-  const { reload } = usePage();
+  const changeFailed = useChangeFailed();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [status, setStatus] = useState("");
@@ -107,11 +107,7 @@ export function AnswerControls({
       }
       setStatus(answerRefusal(code, typeof body.error === "string" ? body.error : undefined));
     } catch (error) {
-      if (error instanceof SignedOut) {
-        await reload();
-        return;
-      }
-      setStatus(errorText(error));
+      await changeFailed(error, setStatus);
     }
     setBusy(false);
   };
