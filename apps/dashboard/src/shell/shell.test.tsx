@@ -282,6 +282,25 @@ describe("around a page", () => {
     expect(scrollY).toBe(300);
   });
 
+  it("leaves the last organization's repository out of the next one's list", async () => {
+    const tenants = ["acme", "beta"].map((login) => ({ tenantId: login, login, role: "member" }));
+    window.history.replaceState(null, "", "/findings?repo=acme%2Fapi&pr=7&severity=nit&q=x");
+    stubApi({
+      "GET /api/me": { body: { ...ME, multiTenant: true, activeTenantId: "acme", tenants } },
+      "GET /api/repos": { body: REPOS },
+      "GET /api/findings?repo=acme%2Fapi&number=7": { body: { findings: [] } },
+      "GET /api/findings": { body: { findings: [] } },
+      "POST /api/tenant": { body: { activeTenantId: "beta" } },
+    });
+    start();
+    await screen.findByRole("heading", { name: "Findings on acme/api#7" });
+    openMenu(screen.getByRole("button", { name: "Organization: acme" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "beta" }));
+    await screen.findByRole("heading", { name: "Open findings" });
+    expect(screen.getByText("No open findings.")).toBeTruthy();
+    expect(window.location.search).toBe("?severity=nit&q=x");
+  });
+
   it("stays where it's scrolled when a notice shows, after going back", async () => {
     const tenants = ["acme", "beta"].map((login) => ({ tenantId: login, login, role: "member" }));
     stubApi({

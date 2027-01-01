@@ -166,4 +166,22 @@ describe("the Findings list", () => {
     expect(titles()[0]).toBe("Finding z");
     expect(titles().at(-1)).toBe("Finding name");
   });
+
+  it("leaves a finding's open details open when its dates change", () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-30T02:00:00Z") });
+    showFindings();
+    const details = document.querySelector("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    details.open = true;
+    act(() => {
+      vi.advanceTimersByTime(3_600_000);
+    });
+    expect(screen.getByText("3 hours ago")).toBeTruthy();
+    expect(document.querySelector("details")?.open).toBe(true);
+  });
+
+  it("shows each explanation from the start on one pull request", () => {
+    showFindings(FINDINGS.slice(0, 1), "acme/api", 7);
+    expect(screen.getByText("Why.").closest("details")).toBeNull();
+  });
 });

@@ -3,7 +3,7 @@
  * over the rows the API sent. The address is the only store, so a link shows someone else the same
  * list, and Back or a reload brings it back.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { api } from "../api.js";
 import { ago, when } from "../format.js";
 import { usePage } from "../page.js";
@@ -87,6 +87,30 @@ function useRepositories(rows: readonly { repo: string }[], repo: string | undef
   return [...names].sort((a, b) => a.localeCompare(b));
 }
 
+const MINUTE_MS = 60_000;
+
+/** Renders the list again each minute, so its dates stay true, and at once when a hidden tab shows. */
+function useFreshDates(): void {
+  const [, tick] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    let timer: number | undefined;
+    const start = () => {
+      window.clearInterval(timer);
+      timer = document.hidden ? undefined : window.setInterval(tick, MINUTE_MS);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) tick();
+      start();
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+}
+
 function compare(a: SortValue, b: SortValue, sign: number): number {
   if (a === undefined || b === undefined) return Number(a === undefined) - Number(b === undefined);
   if (typeof a === "number" && typeof b === "number") return sign * (a - b);
@@ -121,6 +145,7 @@ export function List<Row extends { id: string; repo: string }>({
   empty,
 }: ListProps<Row>): ReactNode {
   const { navigate, replace } = usePage();
+  useFreshDates();
   // Read once: a page is built anew for each load, and each change here is also made there.
   const [query, setQuery] = useState(
     () => new Map(new URLSearchParams(window.location.search).entries()),

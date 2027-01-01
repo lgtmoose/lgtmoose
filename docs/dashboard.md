@@ -23,7 +23,7 @@ The menu on the left groups the pages:
 - **Insights:** Usage and Acceptance.
 - **Organization:** Contributors, and Settings for org owners.
 
-The button beside the logo collapses the menu to icons, and this browser remembers it. On a narrow screen the menu opens from the button in the top bar. If you're in several organizations, switch between them at the top of the menu. Your account, at the bottom, has the theme (the system's, light or dark) and **Sign out**.
+The button beside the logo collapses the menu to icons, and this browser remembers it. On a narrow screen the menu opens from the button in the top bar. If you're in several organizations, switch between them at the top of the menu. The page stays, with its filters except the repository and pull request. Your account, at the bottom, has the theme (the system's, light or dark) and **Sign out**.
 
 Above a page's title is where it is, with links to the pages above it. A repository's or a pull request's findings and runs are tabs of one another, as are Learnings and Learn from history. While a page loads, its outline shows. If it can't load, it says why, and **Try again** loads it again.
 

@@ -333,6 +333,13 @@ export function App({
         }
         // The last organization's page goes at once.
         scrolls.current.clear();
+        // Its repository and pull request aren't the next one's; the other filters are.
+        const here = new URL(window.location.href);
+        if (here.searchParams.has("repo") || here.searchParams.has("pr")) {
+          here.searchParams.delete("repo");
+          here.searchParams.delete("pr");
+          window.history.replaceState(null, "", here);
+        }
         await render({ anew: true });
       } catch (error) {
         if (error instanceof SignedOut) {

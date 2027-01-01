@@ -225,10 +225,13 @@ describe("labels", () => {
     expect(said("2027-01-31T12:05:00Z")).toBe("just now");
     expect(said("2027-01-31T11:58:30Z")).toBe("1 minute ago");
     expect(said("2027-01-31T09:01:00Z")).toBe("2 hours ago");
-    expect(said("2027-01-30T11:00:00Z")).toBe("yesterday");
+    expect(said("2027-01-30T11:00:00Z")).toBe("1 day ago");
+    // Two days back on the calendar.
+    expect(said("2027-01-29T13:00:00Z")).toBe("1 day ago");
     expect(said("2027-01-02T12:00:00Z")).toBe("29 days ago");
-    expect(said("2027-01-01T06:00:00Z")).toBe("last month");
+    expect(said("2027-01-01T06:00:00Z")).toBe("1 month ago");
     expect(said("2026-10-01T12:00:00Z")).toBe("4 months ago");
+    expect(said("2026-01-30T12:00:00Z")).toBe("1 year ago");
     expect(said("2024-01-31T12:00:00Z")).toBe("3 years ago");
     expect(said("not a date")).toBeUndefined();
     expect(said(undefined)).toBeUndefined();
