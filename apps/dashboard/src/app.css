@@ -1306,7 +1306,7 @@ pre.body {
   color: var(--ink-muted);
 }
 
-/* A list's filters, count and sort buttons (Runs). */
+/* A list's filters, count and sort buttons (Findings and Runs). */
 .filters {
   display: flex;
   flex-wrap: wrap;
@@ -1319,6 +1319,13 @@ pre.body {
   width: 100%;
 }
 
+.filters .field {
+  flex: 1 1 16em;
+  min-width: 0;
+  max-width: 26em;
+}
+
+.filters .field.filters__on,
 .filters__on .select {
   border-color: var(--ink);
   font-weight: 600;
@@ -2582,8 +2589,7 @@ pre.body {
   line-height: 18px;
 }
 
-.cards,
-.finding-cards {
+.cards {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -2667,10 +2673,6 @@ textarea.copy {
   line-height: 20px;
 }
 
-.finding-cards .card + .card {
-  margin-top: 0;
-}
-
 .finding-card__header {
   display: flex;
   flex-wrap: wrap;
@@ -2682,8 +2684,15 @@ textarea.copy {
   overflow-wrap: anywhere;
 }
 
+/* Breaks after a slash (`Where`), and keeps each part whole. */
 .finding-where {
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
+}
+
+.raised-cell {
+  display: flex;
+  flex-direction: column;
+  white-space: nowrap;
 }
 
 .finding-card__by {
@@ -2697,7 +2706,7 @@ textarea.copy {
   overflow-wrap: anywhere;
 }
 
-.finding-cards pre.body {
+.cards pre.body {
   margin-top: var(--space-2);
   overflow-wrap: anywhere;
 }
@@ -2717,7 +2726,29 @@ textarea.copy {
 }
 
 .finding-cell {
+  min-width: 15em;
   max-width: 48em;
+}
+
+.finding-cell__title {
+  display: block;
+  font-size: 15px;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+
+.finding-cell p {
+  margin: 0;
+}
+
+tr:has(.finding-cell) .badge {
+  white-space: nowrap;
+}
+
+.finding-cell summary {
+  width: fit-content;
+  color: var(--ink-muted);
+  cursor: pointer;
 }
 
 /* A long label wraps in a table cell rather than widening its column. */
