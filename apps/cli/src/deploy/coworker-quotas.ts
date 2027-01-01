@@ -4,6 +4,8 @@ import type { DeployConfig } from "@lgtmoose/config";
 export interface Quota {
   name: string;
   value: number | undefined;
+  /** Whether it is AWS's default: the account's own isn't known, and can be lower. */
+  isDefault?: boolean;
 }
 
 /** Lists a service's quotas in one region. Tests swap in a fake. */
@@ -58,13 +60,19 @@ export async function coworkerQuotaNotes(
 
   const key = modelKey(model.id);
   const found: Partial<Record<"input" | "output", number>> = {};
+  const defaults = new Set<"input" | "output">();
   for (const quota of await list(BEDROCK_SERVICE_CODE)) {
     const match = MANTLE_QUOTA.exec(quota.name);
     if (match === null || quota.value === undefined) continue;
     if (modelKey(match[2]!) !== key) continue;
     const kind = match[1]!.toLowerCase() as "input" | "output";
-    // The lower one, should AWS list both names for a while.
-    found[kind] = Math.min(found[kind] ?? Infinity, quota.value);
+    // Should AWS list both names: the account's own value, or else the lower one.
+    const [isDefault, had] = [quota.isDefault === true, found[kind]];
+    const wasDefault = defaults.has(kind);
+    if (had !== undefined && (isDefault === wasDefault ? quota.value >= had : isDefault)) continue;
+    found[kind] = quota.value;
+    if (isDefault) defaults.add(kind);
+    else defaults.delete(kind);
   }
 
   const where = `Service Quotas in ${config.region} (Amazon Bedrock, search "mantle")`;
@@ -85,7 +93,11 @@ export async function coworkerQuotaNotes(
   }
   const values = `input ${tokens(found.input)}, output ${tokens(found.output)} tokens a minute`;
   if (problems.length === 0) {
-    return `The coworker's Bedrock Mantle quotas for ${model.id}: ${values}.\n`;
+    const caveat =
+      defaults.size === 0
+        ? ""
+        : ` AWS gave only its default for the ${[...defaults].join(" and ")} quota, and a new account's own can be lower: check it in ${where}.`;
+    return `The coworker's Bedrock Mantle quotas for ${model.id}: ${values}.${caveat}\n`;
   }
   return [
     `Warning: the coworker's Bedrock Mantle quotas for ${model.id} are too low; its turns will be throttled:`,

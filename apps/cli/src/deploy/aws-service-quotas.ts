@@ -25,14 +25,14 @@ const MAX_PAGES = 100;
  */
 export function serviceQuotaLister(client: ServiceQuotasSender): QuotaLister {
   return async (serviceCode) => {
-    const values = new Map<string, number | undefined>();
-    const read = async (make: (token: string | undefined) => ListCommand) => {
+    const found = new Map<string, Quota>();
+    const read = async (isDefault: boolean, make: (token: string | undefined) => ListCommand) => {
       let token: string | undefined;
       for (let page = 0; page < MAX_PAGES; page += 1) {
         const result = await client.send(make(token));
         for (const quota of result.Quotas ?? []) {
           if (quota.QuotaName !== undefined && quota.Value !== undefined) {
-            values.set(quota.QuotaName, quota.Value);
+            found.set(quota.QuotaName, { name: quota.QuotaName, value: quota.Value, isDefault });
           }
         }
         token = result.NextToken;
@@ -45,9 +45,9 @@ export function serviceQuotaLister(client: ServiceQuotasSender): QuotaLister {
       NextToken: token,
     });
     // Defaults first, so an applied value replaces its default.
-    await read((token) => new ListAWSDefaultServiceQuotasCommand(input(token)));
-    await read((token) => new ListServiceQuotasCommand(input(token)));
-    return [...values].map(([name, value]): Quota => ({ name, value }));
+    await read(true, (token) => new ListAWSDefaultServiceQuotasCommand(input(token)));
+    await read(false, (token) => new ListServiceQuotasCommand(input(token)));
+    return [...found.values()];
   };
 }
 

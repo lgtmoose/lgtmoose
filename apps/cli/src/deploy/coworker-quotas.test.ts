@@ -91,6 +91,21 @@ describe("coworkerQuotaNotes", () => {
     expect(asked).toEqual(["bedrock"]);
   });
 
+  it("says which values are only AWS's defaults, and prefers the account's own (NIC-2697)", async () => {
+    const { list } = lister([
+      { name: name("input", "Claude Sonnet 4.5"), value: 10_000, isDefault: true },
+      { name: name("output", "Claude Sonnet 4.5"), value: 40_000, isDefault: true },
+      {
+        name: "[bedrock-mantle endpoint] Input tokens per minute for Claude Sonnet 4.5",
+        value: 200_000,
+        isDefault: false,
+      },
+    ]);
+    expect(await coworkerQuotaNotes(bedrock, list)).toBe(
+      "The coworker's Bedrock Mantle quotas for anthropic.claude-sonnet-4-5: input 200,000, output 40,000 tokens a minute. AWS gave only its default for the output quota, and a new account's own can be lower: check it in Service Quotas in us-east-1 (Amazon Bedrock, search \"mantle\").\n",
+    );
+  });
+
   it("warns when the input quota allows fewer than two requests, or output can't fit one reply", async () => {
     const { list } = lister([
       { name: name("input", "Claude Sonnet 4.5"), value: 31_999 },
