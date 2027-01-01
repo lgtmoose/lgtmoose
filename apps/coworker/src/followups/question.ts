@@ -23,6 +23,8 @@ export const QUESTION_MIN_AGE_MS = 120 * MINUTE_MS;
 export const QUESTION_MAX_AGE_MS = 24 * 60 * MINUTE_MS;
 /** Someone else's message in the channel this soon after a question may be its answer. */
 export const ANSWER_WINDOW_MS = 30 * MINUTE_MS;
+/** How many of a channel's messages are read, the latest first. */
+export const MESSAGES_READ = 200;
 /** The subtypes of a message a person wrote. Any other is a notice, such as someone joining. */
 const WRITTEN_SUBTYPES: readonly unknown[] = [
   undefined,
@@ -41,9 +43,6 @@ const CJK = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/gu;
  * full-width one counts whatever follows it (NIC-2519).
  */
 const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|$)/;
-/** A mention of a person or a group. */
-const MENTION = /<@|<!subteam/;
-
 /**
  * The unanswered questions in a channel's messages, oldest first (NIC-1982). Plain
  * rules and no model: a person's message that holds a question, has waited two hours to a day,
@@ -61,33 +60,44 @@ export function unansweredQuestions(
     if (typeof ts !== "string" || typeof user !== "string") return [];
     if (message.bot_id !== undefined || user === "USLACKBOT") return [];
     if (!WRITTEN_SUBTYPES.includes(message.subtype)) return [];
-    return [{ message, ts, user, at: Number(ts) * 1000 }];
+    const text = typeof message.text === "string" ? message.text : "";
+    return [{ message, ts, user, text, at: Number(ts) * 1000 }];
   });
   type Said = (typeof people)[number];
   const soonAfter = (first: Said, later: Said) =>
     later.at > first.at && later.at - first.at <= ANSWER_WINDOW_MS;
-  const toChannel = ({ message }: Said) =>
-    message.subtype === undefined && !MENTION.test(String(message.text));
   const maybeAnswered = (question: Said) =>
     Boolean(question.message.reply_count) ||
     (Array.isArray(question.message.reactions) && question.message.reactions.length > 0) ||
-    MENTION.test(String(question.message.text)) ||
     people.some((other) => other.user !== question.user && soonAfter(question, other));
-  const asked = people.filter(
-    ({ message }) => typeof message.text === "string" && asks(message.text),
-  );
-  return asked
+  const mentions = ({ text }: Said) => /<@|<!subteam/.test(text);
+  const pickable = (said: Said) =>
+    said.message.subtype === undefined && !mentions(said) && asks(said.text);
+  // A question asked before the first message read wouldn't be seen.
+  const readFrom =
+    messages.length < MESSAGES_READ
+      ? now.getTime() - QUESTION_MAX_AGE_MS
+      : Math.min(...messages.map(({ ts }) => Number(ts) * 1000));
+  return people
     .filter((question) => {
-      const age = now.getTime() - question.at;
-      const own = asked.filter(({ user }) => user === question.user);
+      const own = people.filter(({ user }) => user === question.user);
       return (
-        age >= QUESTION_MIN_AGE_MS &&
-        // While an earlier question of theirs can still be among the messages read.
-        age <= QUESTION_MAX_AGE_MS - ANSWER_WINDOW_MS &&
-        toChannel(question) &&
+        now.getTime() - question.at >= QUESTION_MIN_AGE_MS &&
+        question.at - ANSWER_WINDOW_MS >= readFrom &&
+        pickable(question) &&
         !maybeAnswered(question) &&
-        !own.some((other) => soonAfter(question, other) && maybeAnswered(other)) &&
-        !own.some((other) => soonAfter(other, question) && toChannel(other))
+        !own.some(
+          (other) =>
+            soonAfter(question, other) &&
+            asks(other.text, 1) &&
+            (mentions(other) || maybeAnswered(other)),
+        ) &&
+        !own.some(
+          (other) =>
+            soonAfter(other, question) &&
+            asks(other.text) &&
+            (pickable(other) || maybeAnswered(other)),
+        )
       );
     })
     .sort((a, b) => a.at - b.at)
@@ -95,12 +105,12 @@ export function unansweredQuestions(
 }
 
 /** Whether a message asks something, outside code, quotes and links. */
-function asks(text: string): boolean {
+function asks(text: string, minChars = QUESTION_MIN_CHARS): boolean {
   const said = text
     .replace(/```[\s\S]*?```|`[^`]*`/g, " ")
     .replace(/^&gt;.*$/gm, " ")
     .replace(/<[^>]*>/g, " ")
     .trim();
   const length = said.length + (said.match(CJK)?.length ?? 0);
-  return length >= QUESTION_MIN_CHARS && QUESTION_MARK.test(said);
+  return length >= minChars && QUESTION_MARK.test(said);
 }

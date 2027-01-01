@@ -64,7 +64,13 @@ describe("unansweredQuestions (NIC-1982)", () => {
     expect(unansweredQuestions([first, second({ subtype: "file_share" })], now)).toHaveLength(1);
     expect(unansweredQuestions([first, second({ reply_count: 1 })], now)).toEqual([]);
     expect(unansweredQuestions([first, second({ text: "<@UBOT> is it down?" })], now)).toEqual([]);
-    expect(unansweredQuestions([{ ...first, reply_count: 1 }, second()], now)).toEqual([]);
+    const short = { text: "anyone?", reply_count: 1 };
+    expect(unansweredQuestions([first, second(short)], now)).toEqual([]);
+    const answered = { ...first, subtype: "file_share", reply_count: 1 };
+    expect(unansweredQuestions([answered, second()], now)).toEqual([]);
+    // When the read is cut short after the first, which it then misses.
+    const alerts = Array<ChannelMessage>(199).fill({ ts: ago(170), bot_id: "B1" });
+    expect(unansweredQuestions([...alerts, second()], now)).toEqual([]);
     // One that can't be picked itself, such as to a person, doesn't stand for a later one.
     const toBen = { ...first, text: "<@U2> is staging down?" };
     expect(unansweredQuestions([toBen, second()], now)).toEqual([ago(160)]);
