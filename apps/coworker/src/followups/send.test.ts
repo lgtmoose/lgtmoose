@@ -100,11 +100,12 @@ describe("sendFollowUps (NIC-1982)", () => {
   });
 
   it("passes over a question soon after the first message read, as its asker may have asked before (NIC-2679)", async () => {
-    const soon = { ...question(at("2027-01-04T06:20:00Z")), text: "Can anyone help?" };
-    expect(await sendFollowUps(setup({ messages: [soon] }).deps)).toMatchObject({ offered: 0 });
     const alert = { ts: at("2027-01-04T08:45:00Z"), bot_id: "B1" };
     const busy = setup({ messages: [question(second), alert], cut: true });
     expect(await sendFollowUps(busy.deps)).toMatchObject({ offered: 0 });
+    // Not after the announcement, which would take the first half hour's questions out for good.
+    const soon = setup({ messages: [question(at("2027-01-04T06:20:00Z"))] });
+    expect(await sendFollowUps(soon.deps)).toMatchObject({ offered: 1 });
   });
 
   it("passes over a question that had its offer", async () => {

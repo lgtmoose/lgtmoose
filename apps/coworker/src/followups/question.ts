@@ -63,34 +63,31 @@ export function unansweredQuestions(
     return [{ message, ts, user, text, at: Number(ts) * 1000 }];
   });
   type Said = (typeof people)[number];
-  const soonAfter = (first: Said, later: Said) =>
-    later.at > first.at && later.at - first.at <= ANSWER_WINDOW_MS;
-  const maybeAnswered = (question: Said) =>
-    Boolean(question.message.reply_count) ||
-    (Array.isArray(question.message.reactions) && question.message.reactions.length > 0) ||
-    people.some((other) => other.user !== question.user && soonAfter(question, other));
-  const mentions = ({ text }: Said) => /<@|<!subteam/.test(text);
-  const pickable = (said: Said) =>
-    said.message.subtype === undefined && !mentions(said) && asks(said.text);
-  return people
-    .filter((question) => {
-      const own = people.filter(({ user }) => user === question.user);
-      return (
-        now.getTime() - question.at >= QUESTION_MIN_AGE_MS &&
-        // An earlier question of theirs would be among the messages read.
-        question.at - ANSWER_WINDOW_MS >= readFrom.getTime() &&
-        pickable(question) &&
-        !maybeAnswered(question) &&
-        !own.some(
-          (other) => soonAfter(question, other) && asks(other.text, 1) && maybeAnswered(other),
-        ) &&
-        !own.some(
-          (other) =>
-            soonAfter(other, question) &&
-            (pickable(other) || (asks(other.text, 1) && maybeAnswered(other))),
-        )
-      );
-    })
+  const maybeAnswered = ({ message, user, text, at }: Said) =>
+    Boolean(message.reply_count) ||
+    (Array.isArray(message.reactions) && message.reactions.length > 0) ||
+    // What is said after a short one, such as "really?", tells nothing about the others.
+    (asks(text) &&
+      people.some(
+        (other) => other.user !== user && other.at > at && other.at - at <= ANSWER_WINDOW_MS,
+      ));
+  const pickable = ({ message, text }: Said) =>
+    message.subtype === undefined && !/<@|<!subteam/.test(text) && asks(text);
+  const runs: { readonly first: Said; readonly questions: Said[] }[] = [];
+  for (const said of people.filter(({ text }) => asks(text, 1)).sort((a, b) => a.at - b.at)) {
+    const run = runs.findLast(({ first }) => first.user === said.user);
+    if (run !== undefined && said.at - run.first.at <= ANSWER_WINDOW_MS) run.questions.push(said);
+    else runs.push({ first: said, questions: [said] });
+  }
+  return runs
+    .filter(({ questions }) => !questions.some(maybeAnswered))
+    .flatMap(({ questions }) => questions.find(pickable) ?? [])
+    .filter(
+      ({ at }) =>
+        now.getTime() - at >= QUESTION_MIN_AGE_MS &&
+        // The start of its run would be among the messages read.
+        at - ANSWER_WINDOW_MS >= readFrom.getTime(),
+    )
     .sort((a, b) => a.at - b.at)
     .map(({ ts, user }) => ({ messageId: ts, userId: user }));
 }

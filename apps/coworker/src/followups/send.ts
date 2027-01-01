@@ -111,7 +111,9 @@ async function checkChannel(
   }
   const since = new Date(Math.max(announcedAt.getTime(), now.getTime() - QUESTION_MAX_AGE_MS));
   const { messages, cut } = await deps.history(channelId, since);
-  const readFrom = cut ? Math.min(...messages.map(({ ts }) => Number(ts) * 1000)) : since;
+  const readFrom = cut
+    ? Math.min(...messages.map(({ ts }) => Number(ts) * 1000))
+    : now.getTime() - QUESTION_MAX_AGE_MS;
   const questions = unansweredQuestions(messages, now, new Date(readFrom));
   for (const { messageId, userId } of questions) {
     if (deps.timeLeft() < QUESTION_BUDGET_MS) return false;

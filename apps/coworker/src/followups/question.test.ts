@@ -70,6 +70,13 @@ describe("unansweredQuestions (NIC-1982)", () => {
     const answered = { ...first, subtype: "file_share", reply_count: 1 };
     expect(unansweredQuestions([answered, second()], now)).toEqual([]);
     expect(unansweredQuestions([{ ...answered, text: "DB down?" }, second()], now)).toEqual([]);
+    // Half an hour after the first, a new run starts.
+    const next = ask({ ts: ago(145), text: "Who owns the billing job?" });
+    expect(unansweredQuestions([{ ...first, reply_count: 1 }, second(), next], now)).toEqual([
+      ago(145),
+    ]);
+    const chat = [second({ text: "really?" }), ask({ user: "U2", ts: ago(145), text: "yes" })];
+    expect(unansweredQuestions([first, ...chat], now)).toEqual([ago(180)]);
     // One that can't be picked itself, such as to a person, doesn't stand for a later one.
     const toBen = { ...first, text: "<@U2> is staging down?" };
     expect(unansweredQuestions([toBen, second()], now)).toEqual([ago(160)]);
