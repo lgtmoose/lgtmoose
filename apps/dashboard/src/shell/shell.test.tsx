@@ -358,4 +358,77 @@ describe("around a page", () => {
     expect(await screen.findByText("You can't open beta.")).toBeTruthy();
     expect(scrollY).toBe(700);
   });
+
+  describe("the focus after an organization switch (NIC-2718)", () => {
+    const REFUSED = { status: 403, body: { error: "You can't open beta." } };
+    /** Starts the app, where a switch gets `reply` once `come` is called. */
+    async function startSwitching(reply: { status?: number; body: unknown } = REFUSED) {
+      const tenants = ["acme", "beta"].map((login) => ({ tenantId: login, login, role: "member" }));
+      stubApi({
+        "GET /api/me": { body: { ...ME, multiTenant: true, activeTenantId: "acme", tenants } },
+        "GET /api/repos": { body: REPOS },
+        "POST /api/tenant": reply,
+      });
+      let come = (): void => undefined;
+      const held = new Promise<void>((resolve) => {
+        come = resolve;
+      });
+      const answer = window.fetch;
+      vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+        if (path === "/api/tenant") await held;
+        return answer(path, init);
+      });
+      const slots = start();
+      await screen.findByText("acme/api");
+      return { ...slots, come: () => act(() => come()) };
+    }
+    const organizationButton = () => screen.getByRole("button", { name: "Organization: acme" });
+    /** Picks the other organization with the keyboard, and waits for the menu to close. */
+    async function pick() {
+      openMenu(organizationButton());
+      const beta = screen.getByRole("menuitemradio", { name: "beta" });
+      beta.focus();
+      fireEvent.keyDown(beta, { key: "Enter" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await waitFor(() => expect((organizationButton() as HTMLButtonElement).disabled).toBe(true));
+    }
+
+    it("is on the new page after one that worked", async () => {
+      const { main, come } = await startSwitching({ body: {} });
+      await pick();
+      come();
+      await waitFor(() => expect((organizationButton() as HTMLButtonElement).disabled).toBe(false));
+      expect(document.activeElement).toBe(main);
+    });
+
+    it("is back on the organization button after a refused one", async () => {
+      const { come } = await startSwitching();
+      await pick();
+      come();
+      await screen.findByText("You can't open beta.");
+      await waitFor(() => expect(document.activeElement).toBe(organizationButton()));
+    });
+
+    it("stays where the person has moved it", async () => {
+      const { nav, come } = await startSwitching();
+      await pick();
+      const runs = within(nav).getByRole("link", { name: "Runs" });
+      runs.focus();
+      come();
+      await screen.findByText("You can't open beta.");
+      expect(document.activeElement).toBe(runs);
+    });
+
+    it("is on the button that opens the menu after a refused one, on a phone", async () => {
+      const { come } = await startSwitching();
+      const open = screen.getByRole("button", { name: "Open menu" });
+      fireEvent.click(open);
+      await screen.findByRole("dialog", { name: "Menu" });
+      await pick();
+      come();
+      await screen.findByText("You can't open beta.");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(open));
+    });
+  });
 });

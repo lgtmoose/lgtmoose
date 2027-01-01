@@ -1,5 +1,5 @@
 import * as RadixMenu from "@radix-ui/react-dropdown-menu";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Me } from "../types.js";
 import { chooseTheme, themeChoice, type ThemeChoice } from "../ui/theme.js";
 import { Icon } from "./icons.js";
@@ -53,6 +53,16 @@ export function OrgSwitcher({
   switching: boolean;
   onSwitch: (tenantId: string) => void;
 }): ReactNode {
+  const button = useRef<HTMLButtonElement>(null);
+  const wasSwitching = useRef(false);
+  // Disabled while it switched, the button couldn't take the focus back as its menu closed. After
+  // a switch that worked, the new page has it by now.
+  useEffect(() => {
+    if (wasSwitching.current && !switching && document.activeElement === document.body) {
+      button.current?.focus();
+    }
+    wasSwitching.current = switching;
+  }, [switching]);
   const tenants = me.tenants ?? [];
   const active = tenants.find((tenant) => tenant.tenantId === me.activeTenantId) ?? tenants[0];
   if (active === undefined) return undefined;
@@ -67,7 +77,11 @@ export function OrgSwitcher({
   if (tenants.length === 1) return <div className="sidebar-menu">{name}</div>;
   return (
     <RadixMenu.Root modal={false}>
-      <RadixMenu.Trigger className="sidebar-menu sidebar-menu--button" disabled={switching}>
+      <RadixMenu.Trigger
+        ref={button}
+        className="sidebar-menu sidebar-menu--button"
+        disabled={switching}
+      >
         {name}
         <span className="sidebar-menu__more">
           <Icon name="chevrons" />
