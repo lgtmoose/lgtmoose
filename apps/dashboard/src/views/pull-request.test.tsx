@@ -168,6 +168,11 @@ describe("a pull request's page", () => {
     const away = run("new", { status: "turned_away", turnedAway: "checks" });
     expect(text([away, running, DECIDED])).toContain("A newer run on 9f8e7d6 is running");
     expect(text([away, DECIDED])).toContain("was turned away: waiting for CI");
+    // An answer to someone ends superseded, and leaves the review where it was.
+    const answer = run("answer", { status: "superseded" });
+    expect(text([answer, away, DECIDED])).toContain("was turned away: waiting for CI");
+    expect(text([answer, run("new", { status: "failed" }), DECIDED])).toContain("failed");
+    expect(text([answer, DECIDED])).not.toContain("newer run");
     expect(text([DECIDED, run("old", { status: "failed" })])).not.toContain("newer run");
     expect(text([run("new", { status: "covered" }), DECIDED])).not.toContain("newer run");
     expect(text([run("new", { status: "failed" })], null)).toContain("A run on 9f8e7d6 failed");

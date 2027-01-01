@@ -17,7 +17,7 @@ import type { Finding, Run } from "../types.js";
 import { Section } from "../ui/section.js";
 import { Ago, useFreshDates } from "./list.js";
 import { DecisionBadge, outcomeTone, RunStatusBadge } from "./review-badges.js";
-import { loadRuns } from "./runs.js";
+import { leavesReview, loadRuns } from "./runs.js";
 
 /** A pull request's runs, newest first, or why they couldn't load: its findings show anyway. */
 export type PullRequestRuns = { runs: Run[] } | { failed: string };
@@ -64,7 +64,7 @@ function Newer({
   const decided = runs.findIndex((run) => run.id === decision?.runId);
   const since = decided === -1 ? runs : runs.slice(0, decided);
   const active = since.find((run) => run.status === "running" || run.status === "queued");
-  const run = active ?? since[0];
+  const run = active ?? since.find((one) => !leavesReview(one)) ?? since[0];
   if (run === undefined) return decision === undefined ? <p>No run has started yet.</p> : undefined;
   if (active === undefined && run.status !== "failed" && run.status !== "turned_away") {
     return undefined;
