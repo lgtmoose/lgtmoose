@@ -34,7 +34,7 @@ Slack may have turned off the app's events after an outage. It does that when [m
 2. In [your Slack apps](https://api.slack.com/apps), open the app, choose **Event Subscriptions**, and follow the prompts to turn events on again.
 3. Mention the coworker to check.
 
-People have to ask again what they asked meanwhile. If someone's Slack account was deactivated meanwhile, their sign-ins to custom sources are still stored, unused: an admin runs `/coworker people remove` with their email, which deletes them.
+People have to ask again what they asked meanwhile. If someone's Slack account was deactivated meanwhile, their sign-ins to custom sources are still stored, unused: an admin runs `/coworker people remove` with their email, which deletes them. That doesn't tell the sources, so also end the coworker's access in each source's own settings.
 
 ## If you make the app again
 
