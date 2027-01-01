@@ -108,6 +108,7 @@ import {
 import type { SlackReply } from "../links/index.js";
 import {
   CHECK_DM_NOTICE,
+  channelRefused,
   CHECK_DM_OR_ASK_NOTICE,
   CRASHED_NOTICE,
   REST_LOST_LATER_NOTICE,
@@ -119,6 +120,7 @@ import {
   type TurnDeps,
   type TurnLeases,
   type TurnResult,
+  unansweredNotice,
 } from "../turn/index.js";
 import { createSpendAlert } from "./alerts.js";
 import { type Asker, askedOn, withAsked } from "./asked-at.js";
@@ -633,7 +635,10 @@ export function composeWorker(
     try {
       const notice = failedReply(job, restLost ? restLostNotice : failedNotice, restLost);
       const look = (asked: TurnJob) => lookFailed(asked, restLost);
-      await tellCrashed(notices, job, notice, look, passing, restLost);
+      await tellCrashed(notices, job, notice, look, passing, {
+        anew: restLost,
+        ...(restLost ? {} : { dm: unansweredNotice(job, settings.writes.allow.length > 0) }),
+      });
       await queue.noticed(id);
       return true;
     } catch (error) {
@@ -809,8 +814,9 @@ async function tellStopped(
 
 /**
  * Posts the notice that the turn stopped, when its worker crashed on its last attempt (NIC-2186):
- * in place of the working message it left, or as a new message (always with `anew`, for an answer that stands below the working message), unless it says so already. Throws a failure that may pass, and
- * logs any other.
+ * in place of the working message it left, or as a new message (always with `anew`, for an answer that stands below the working message), unless it says so already. When the
+ * channel takes no post from the coworker, sends the asker `dm` instead (NIC-2703). Throws a failure that may pass,
+ * and logs any other.
  */
 async function tellCrashed(
   poster: ChatPoster,
@@ -818,7 +824,7 @@ async function tellCrashed(
   notice: SlackReply,
   look: (job: TurnJob) => Promise<FailedLook>,
   passing: (error: unknown) => boolean,
-  anew = false,
+  { anew, dm }: { readonly anew: boolean; readonly dm?: string | undefined },
 ): Promise<void> {
   const { left, told } = await look(job).catch((error: unknown) => {
     if (passing(error)) throw error;
@@ -828,7 +834,15 @@ async function tellCrashed(
   const written = await endWith(poster, job, left, notice, told || anew);
   if (told || (written && !anew)) return;
   try {
-    await poster.post({ channelId: job.channelId, threadId: job.threadId }, notice);
+    await poster
+      .post({ channelId: job.channelId, threadId: job.threadId }, notice)
+      .catch(async (refused: unknown) => {
+        if (dm === undefined || !channelRefused(refused) || job.channelId.startsWith("D")) {
+          throw refused;
+        }
+        const { platform, workspaceId, userId } = job;
+        await poster.dm({ platform, workspaceId, userId }, [noticeReply(dm)]);
+      });
   } catch (error) {
     if (passing(error)) throw error;
     console.error(

@@ -44,6 +44,7 @@ import {
   FOLLOWUPS_USAGE_TEXT,
   forgetConfirmText,
   sourceUsageText,
+  teamSourceText,
   spendReportText,
   type SourceConnections,
   WRITES_REFUSED_TEXT,
@@ -389,6 +390,9 @@ describe("handleSlackCommands (NIC-1633)", () => {
       );
     expect(await say("U-other", "C-public")).toBe(ALLOW_REFUSED_TEXT);
     expect(allowed).toEqual([]);
+    for (const text of [ALLOWED_TEXT, NOT_CHANNEL_PAUSED_TEXT, PAUSE_CLEARED_TEXT]) {
+      expect(text).toContain("`/coworker resume`");
+    }
     expect(await say("U-admin", "C-public")).toBe(ALLOWED_TEXT);
     expect(await say("U-admin", "C-public")).toBe(NOT_CHANNEL_PAUSED_TEXT);
     expect(await say("U-admin", "C-other")).toBe(NOT_CHANNEL_PAUSED_TEXT);
@@ -916,7 +920,7 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
     const calls: string[] = [];
     const say = sayer(connections(new Set(), calls));
     for (const verb of ["connect", "disconnect"] as const) {
-      for (const rest of ["", " github", " notion now", " notion linear"]) {
+      for (const rest of ["", " jira", " notion now", " notion linear"]) {
         const reply = await say("U-ana", `${verb}${rest}`);
         expect(reply.startsWith(sourceUsageText(verb, ["notion", "linear"]))).toBe(true);
       }
@@ -964,6 +968,16 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
     expect(await say("U-ana", "disconnect")).toBe(NO_SOURCES_TEXT);
     const empty = sayer({ ...connections(new Set(), []), sources: [] });
     expect(await empty("U-ana", "connect notion")).toBe(NO_SOURCES_TEXT);
+  });
+
+  it("says that a source with the team's token needs no connecting (NIC-2705)", async () => {
+    const custom = { ...connections(new Set(), []), sources: ["notion"] };
+    for (const say of [sayer(undefined), sayer(custom)]) {
+      expect(await say("U-ana", "connect Linear")).toBe(teamSourceText("linear"));
+    }
+    expect(await sayer(custom)("U-ana", "connect jira")).toBe(
+      sourceUsageText("connect", ["notion"]),
+    );
   });
 
   it("doesn't connect a source with no allowed tool, but still disconnects it (NIC-2458)", async () => {

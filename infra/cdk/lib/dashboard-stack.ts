@@ -520,6 +520,13 @@ export class DashboardStack extends Stack {
         frameOptions: { frameOption: HeadersFrameOption.DENY, override: true },
         referrerPolicy: { referrerPolicy: HeadersReferrerPolicy.NO_REFERRER, override: true },
       },
+      // The site's files keep their names from one release to the next, so browsers check for a
+      // new one each time, and get a 304 when there is none. Only browsers see this: CloudFront
+      // caches by the bucket's headers, which have none, until a deployment clears its cache. The
+      // API's own `no-store` stays.
+      customHeadersBehavior: {
+        customHeaders: [{ header: "cache-control", value: "no-cache", override: false }],
+      },
     });
 
     const spaPathFn = new CloudFrontFunction(this, "SpaPathRewrite", {

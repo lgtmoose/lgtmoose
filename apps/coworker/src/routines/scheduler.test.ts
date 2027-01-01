@@ -9,7 +9,9 @@ import {
   routineHeaderText,
   routineIdOfHeader,
   RUN_BUDGET_MS,
+  routineStoppedText,
   startDueRoutines,
+  TELL_BUDGET_MS,
   type SchedulerDeps,
 } from "./scheduler.js";
 import { CHANNEL_GONE_REASON, type DueRoutine, type Routine } from "./store.js";
@@ -39,6 +41,7 @@ function deps(
     failPost?: boolean | "gone";
     failWake?: boolean;
     failPause?: boolean;
+    failDm?: boolean;
     /** What each routine has spent this month (NIC-1978). */
     spentUsd?: Record<number, number>;
     /** The coworker's own monthly cap is reached (NIC-2138). */
@@ -102,6 +105,10 @@ function deps(
       posts += 1;
       log.push(`post ${channelId} ${text}`);
       return `900.${String(posts)}`;
+    },
+    tellCreator: async (routine, text) => {
+      log.push(`dm ${routine.createdBy} ${text}`);
+      if (options.failDm) throw new Error("Slack is down");
     },
     enqueue: async (job, eventId) => {
       jobs.push({ job, eventId });
@@ -269,6 +276,38 @@ describe("the routine scheduler (NIC-1961)", () => {
     expect(await startDueRoutines(d)).toEqual({ started: 0, skipped: 0, failed: 0, paused: 1 });
     expect(log).toContain(`pause 7 ${CHANNEL_GONE_REASON}`);
     expect(jobs).toEqual([]);
+  });
+
+  it.each([
+    ["sends it", {}, 1, 0],
+    ["logs that the DM failed", { failDm: true }, 1, 1],
+    ["logs that no time was left", { timeLeft: [60_000, 60_000, TELL_BUDGET_MS - 1] }, 0, 1],
+  ])(
+    "tells a stopped routine's creator, and %s (NIC-2704)",
+    async (_what, options, sent, warned) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const routine = due(7);
+      const { deps: d, log } = deps([routine], { failPost: "gone", ...options });
+      expect(await startDueRoutines(d)).toMatchObject({ failed: 0, paused: 1 });
+      const told = log.filter((line) => line.startsWith("dm "));
+      expect(told).toHaveLength(sent);
+      if (sent > 0) expect(told[0]).toBe(`dm ${routine.createdBy} ${routineStoppedText(routine)}`);
+      expect(warn).toHaveBeenCalledTimes(warned);
+      warn.mockRestore();
+    },
+  );
+
+  it("tells it also when the pass fails later (NIC-2704)", async () => {
+    const { deps: d, log } = deps([due(7), due(8)], { failPost: "gone", failClaim: 2 });
+    await expect(startDueRoutines(d)).rejects.toThrow("connection terminated");
+    expect(log.filter((line) => line.startsWith("dm "))).toHaveLength(1);
+  });
+
+  it("names a fix that works for the place the routine was in (NIC-2704)", () => {
+    expect(routineStoppedText(due(7))).toContain("make sure I'm in that channel");
+    const direct = routineStoppedText({ ...due(7), channelId: "D1" });
+    expect(direct).toContain("adds it in a DM with me");
+    expect(direct).not.toContain("<#");
   });
 
   it("counts the run as failed when its gone channel's routine can't be paused", async () => {

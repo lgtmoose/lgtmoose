@@ -117,6 +117,14 @@ export interface SourceConnections {
 export const NO_SOURCES_TEXT =
   "I can't connect any source yet. An admin adds a custom source to `coworker.sources`, and my chat secret needs the Slack app's OAuth client and my bot user id (`U…`).";
 
+/** The sources that take the team's token, named in the config's schema (`TEAM_SOURCES`). */
+const TEAM_SOURCES: readonly string[] = ["github", "linear", "sentry"];
+
+/** The reply to `/coworker connect` with a team source, which nobody connects (NIC-2705). */
+export function teamSourceText(source: string): string {
+  return `\`${source}\` needs no connecting: once an admin has set it up, I read it with the team's token. If I can't answer from it, ask an admin.`;
+}
+
 /** Logged so an operator who restores an older database knows who to tell (NIC-2159). */
 function logDisconnect(userId: string, source: string): void {
   console.warn("coworker: a person disconnected a source", { by: userId, source });
@@ -237,8 +245,8 @@ export const ALREADY_PAUSED_TEXT =
 export const RESUMED_TEXT = "Resumed. I'm answering again.";
 export const NOT_PAUSED_TEXT = "I wasn't paused, so nothing changed.";
 export const ALLOW_REFUSED_TEXT = "Only the coworker's admins can lift my pause in a channel.";
-export const ALLOWED_TEXT = "I'm no longer paused in this channel.";
-export const NOT_CHANNEL_PAUSED_TEXT = "I wasn't paused in this channel, so nothing changed.";
+export const ALLOWED_TEXT = `I'm no longer paused in this channel. ${IF_PAUSED_TEXT}`;
+export const NOT_CHANNEL_PAUSED_TEXT = `I wasn't paused in this channel, so nothing changed. ${IF_PAUSED_TEXT}`;
 /**
  * Added to the `/coworker allow` reply in a channel that is off (NIC-1689): lifting a pause doesn't
  * turn the coworker on.
@@ -246,8 +254,7 @@ export const NOT_CHANNEL_PAUSED_TEXT = "I wasn't paused in this channel, so noth
 export const STILL_OFF_TEXT =
   "I'm still off in this channel, so I won't answer here until an admin runs `/coworker on`.";
 /** `/coworker allow` in a channel that hadn't paused yet but would have once found public. */
-export const PAUSE_CLEARED_TEXT =
-  "I wasn't paused in this channel. I won't pause here if it's made public, until someone asks me here while it's private and I'm on.";
+export const PAUSE_CLEARED_TEXT = `I wasn't paused in this channel. I won't pause here if it's made public, until someone asks me here while it's private and I'm on. ${IF_PAUSED_TEXT}`;
 
 export const SWITCH_REFUSED_TEXT = "Only the coworker's admins can turn me on or off in a channel.";
 /** Slack sends no mention from a channel the app isn't in (NIC-2587). */
@@ -454,6 +461,14 @@ export async function handleSlackCommands(
     // It names a source that isn't set up, or isn't any more.
     const earlier =
       verb === "disconnect" && words.length === 2 ? ` ${EARLIER_DISCONNECT_TEXT}` : "";
+    if (
+      verb === "connect" &&
+      words.length === 2 &&
+      TEAM_SOURCES.includes(source) &&
+      connections?.sources.includes(source) !== true
+    ) {
+      return ephemeral(teamSourceText(source));
+    }
     if (connections === undefined || connections.sources.length === 0) {
       return ephemeral(NO_SOURCES_TEXT + earlier);
     }
