@@ -56,39 +56,26 @@ describe("unansweredQuestions (NIC-1982)", () => {
     expect(unansweredQuestions([ask({ text })], now)).toHaveLength(1);
   });
 
-  describe("reads a message's rich text (NIC-2680)", () => {
-    const typed = (text: string, style = {}) => ({ type: "text", text, style });
-    const section = (...elements: object[]) => ({ type: "rich_text_section", elements });
-    const question = typed("Does anyone know the wifi password?");
-    const emoji = { type: "emoji", name: "pray" };
-    const picked = (...elements: object[]) =>
-      unansweredQuestions([ask({ blocks: [{ type: "rich_text", elements }] })], now).length === 1;
+  describe("leaves out what a message's blocks mark (NIC-2680)", () => {
+    const typed = (text: string, strike = false) => ({ type: "text", text, style: { strike } });
+    const pray = { type: "emoji", name: "pray" };
+    const known = "Does anyone know?";
 
     it.each<[string, boolean, object[]]>([
-      ["a question", true, [section(question)]],
-      ["one with an emoji right after it", true, [section(question, emoji)]],
-      ["one in two styles", true, [section(typed("Does anyone "), typed("know?", { bold: true }))]],
-      [
-        "a struck-out one",
-        false,
-        [section({ ...question, style: { strike: true } }, typed(" ok"))],
-      ],
-      ["one in code", false, [section({ ...question, style: { code: true } })]],
-      [
-        "a quoted one",
-        false,
-        [{ type: "rich_text_quote", elements: [question] }, section(typed("Yes"))],
-      ],
-      ["a code block", false, [{ type: "rich_text_preformatted", elements: [question] }]],
-      ["a word and an emoji", false, [section(typed("lunch?"), emoji)]],
-      ["a list", true, [{ type: "rich_text_list", elements: [section(question), section(emoji)] }]],
-    ])("%s", (_what, expected, elements) => {
-      expect(picked(...elements)).toBe(expected);
-    });
-
-    it("reads the plain text when there is none", () => {
-      const image = ask({ blocks: [{ type: "image" }] });
-      expect(unansweredQuestions([image], now)).toHaveLength(1);
+      [`${known}:pray:`, true, [typed(known), pray]],
+      [`${known}:pray::skin-tone-2: thanks`, true, [typed(known), pray, typed(" thanks")]],
+      ["lunch?:pray:", false, [typed("lunch?"), pray]],
+      ["lunch? :pray: ok", false, [typed("lunch? "), pray, typed(" ok")]],
+      [`~${known}~ found it, thanks`, false, [typed(known, true), typed(" found it, thanks")]],
+      [`*~${known}~* found it, thanks`, false, [typed(known, true), typed(" found it, thanks")]],
+      ["~Does R&amp;D know~? found it", false, [typed("Does R&D know", true), typed("? found it")]],
+      ["~`x` fails?~ fixed it now", false, [typed("x", true), typed(" fails?", true)]],
+      [`~Not this one.~ ${known}`, true, [typed("Not this one.", true), typed(` ${known}`)]],
+      ["Is it ~€500? (~€50 before)", true, [typed("Is it ~€500? (~€50 before)")]],
+      [`&gt; ${known}\nI wrote that up`, false, [typed("I wrote that up")]],
+    ])("%s", (text, expected, elements) => {
+      const blocks = [{ type: "rich_text", elements: [{ type: "rich_text_section", elements }] }];
+      expect(unansweredQuestions([ask({ text, blocks })], now)).toHaveLength(expected ? 1 : 0);
     });
   });
 

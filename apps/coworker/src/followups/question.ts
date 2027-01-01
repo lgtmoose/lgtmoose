@@ -12,7 +12,7 @@ export interface ChannelMessage {
   readonly user?: unknown;
   readonly bot_id?: unknown;
   readonly text?: unknown;
-  /** The same text with its styles, emoji and links marked, as Slack keeps what a person typed. */
+  /** What the person typed, with its emoji and styles marked. */
   readonly blocks?: unknown;
   readonly reply_count?: unknown;
   readonly reactions?: unknown;
@@ -71,7 +71,8 @@ export function unansweredQuestions(
         message.subtype === undefined &&
         !message.reply_count &&
         !(Array.isArray(message.reactions) && message.reactions.length > 0) &&
-        asks(message) &&
+        typeof message.text === "string" &&
+        asks(withoutMarked(message.text, message.blocks)) &&
         !people.some(
           (other) => other.user !== user && other.at > at && other.at - at <= ANSWER_WINDOW_MS,
         )
@@ -81,35 +82,38 @@ export function unansweredQuestions(
     .map(({ ts, user }) => ({ messageId: ts, userId: user }));
 }
 
-/** Whether a message asks the channel something, outside code, quotes, links and struck-out text. */
-function asks({ text, blocks }: ChannelMessage): boolean {
-  if (typeof text !== "string" || /<@|<!subteam/.test(text)) return false;
-  const typed = Array.isArray(blocks)
-    ? (blocks as { type?: unknown }[]).filter(({ type }) => type === "rich_text")
-    : [];
-  const said = (typed.length === 0 ? plainText(text) : typed.map(richText).join("")).trim();
-  const length = said.length + (said.match(CJK)?.length ?? 0);
-  return length >= QUESTION_MIN_CHARS && QUESTION_MARK.test(said);
+/** The text without the emoji and the struck-out words that its blocks mark (NIC-2680). */
+function withoutMarked(text: string, part: unknown): string {
+  if (Array.isArray(part)) return part.reduce<string>(withoutMarked, text);
+  const { type, name, style, elements, ...typed } = (part ?? {}) as Readonly<
+    Record<string, unknown>
+  >;
+  if (Array.isArray(elements)) return withoutMarked(text, elements);
+  if (type === "emoji")
+    return text.replace(`:${String(name)}:`, " ").replace(/ :skin-tone-\d:/, " ");
+  const struck = type === "text" && (style as { strike?: unknown } | undefined)?.strike === true;
+  const lines = struck ? escaped(String(typed["text"])).split("\n") : [];
+  return lines.reduce(
+    // The question mark after a struck-out question is its own.
+    (rest, line) => rest.replace(line.trim(), " ").replace(/~\s*~[?？]?/, " "),
+    text,
+  );
 }
 
-/** What a part of a message's rich text says, with a space for an emoji or a link (NIC-2680). */
-function richText(part: unknown): string {
-  const { type, text, style, elements } = part as {
-    type?: unknown;
-    text?: unknown;
-    style?: { strike?: unknown; code?: unknown };
-    elements?: unknown;
-  };
-  if (type === "text" && typeof text === "string") return style?.strike || style?.code ? " " : text;
-  const skipped = type === "rich_text_quote" || type === "rich_text_preformatted";
-  if (skipped || !Array.isArray(elements)) return " ";
-  return `${elements.map(richText).join("")}\n`;
+/** As Slack writes it in a message's text. */
+function escaped(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-/** The same for a message with no rich text, such as one an app posted for a person. */
-function plainText(text: string): string {
-  return text
+/** Whether a message asks the channel something, outside code, quotes and links. */
+function asks(text: string): boolean {
+  if (/<@|<!subteam/.test(text)) return false;
+  const said = text
     .replace(/```[\s\S]*?```|`[^`]*`/g, " ")
     .replace(/^&gt;.*$/gm, " ")
-    .replace(/<[^>]*>/g, " ");
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const length = said.length + (said.match(CJK)?.length ?? 0);
+  return length >= QUESTION_MIN_CHARS && QUESTION_MARK.test(said);
 }
