@@ -112,7 +112,13 @@ describe("a repository's page", () => {
   it("counts what's open and what was spent, whatever the address's case", () => {
     show([finding(1, { severity: "blocking" }), finding(2)], []);
     expect(fact("Open findings")).toBe("2");
+    expect(screen.getByRole("link", { name: "2" }).getAttribute("href")).toBe(
+      "/findings?repo=Acme%2FAPI",
+    );
     expect(fact("Blocking")).toBe("1");
+    expect(screen.getByRole("link", { name: "1" }).getAttribute("href")).toBe(
+      "/findings?repo=Acme%2FAPI&severity=blocking",
+    );
     expect(fact("Last run")).toBe("—");
     expect(fact("Spent this month")).toBe("$5.00 of $20.00 (25%)");
     cleanup();
@@ -130,7 +136,13 @@ describe("a repository's page", () => {
     expect(fact("Open findings")).toBe("500+");
     expect(fact("Blocking")).toBe("500+");
     expect(pulls()).toHaveLength(20);
-    expect(screen.getByText(/^The first 20 of 500, /)).toBeTruthy();
+    const rest = within(screen.getByText(/^The first 20 of 500, /));
+    expect(rest.getByRole("link", { name: "Findings" }).getAttribute("href")).toBe(
+      "/findings?repo=Acme%2FAPI",
+    );
+    expect(rest.getByRole("link", { name: "Runs" }).getAttribute("href")).toBe(
+      "/runs?repo=Acme%2FAPI",
+    );
     expect(screen.getByText(/^Some may be missing/)).toBeTruthy();
   });
 

@@ -2702,13 +2702,21 @@ pre.body {
 }
 
 .repo-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-6);
   margin: 0;
 }
 
-.repo-facts .against {
-  flex-wrap: wrap;
-  gap: 0 var(--space-3);
-  white-space: normal;
+.repo-facts dd {
+  font: 700 24px/32px var(--font-display);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.repo-facts dd .muted {
+  font: 400 14px/32px var(--font-sans);
+  letter-spacing: 0;
 }
 
 .latest-runs {

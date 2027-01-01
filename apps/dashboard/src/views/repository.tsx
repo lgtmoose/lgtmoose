@@ -7,17 +7,18 @@ import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
 import { isOwnFinding } from "@lgtmoose/core/agent-markdown";
 import type { ReactNode } from "react";
 import { SignedOut } from "../api.js";
-import { RouteLink } from "../components.js";
-import { count } from "../format.js";
+import { LocalLink, RouteLink } from "../components.js";
+import { count, money, percent, routePath } from "../format.js";
 import type { Finding, Run, Spend } from "../types.js";
 import { Badge, PageHeader } from "../ui/kit.js";
+import { Meter } from "../ui/meter.js";
 import { Section } from "../ui/section.js";
 import { loadFindings } from "./findings.js";
 import { Ago, useFreshDates } from "./list.js";
 import { LatestRuns } from "./pull-request.js";
 import { RunStatusBadge } from "./review-badges.js";
 import { loadRuns } from "./runs.js";
-import { Against, loadUsage } from "./usage.js";
+import { loadUsage, shareOf } from "./usage.js";
 
 export interface RepositoryData {
   findings: Finding[];
@@ -143,12 +144,17 @@ function PullRequests({ repo, pulls }: { repo: string; pulls: readonly PullReque
 
 /** The repository's estimated spend this month, against its cap. */
 function Spent({ repo, spend }: { repo: string; spend: Spend | undefined }): ReactNode {
-  if (spend === undefined) return "Couldn't load";
+  if (spend === undefined) return <span className="muted">Couldn&apos;t load</span>;
   const spent = spend.repos.find((entry) => entry.repo.toLowerCase() === repo.toLowerCase());
-  return spent === undefined ? (
-    "Nothing yet"
-  ) : (
-    <Against usd={spent.usd} cap={spend.caps.perRepoMonthlyUsd} />
+  if (spent === undefined) return <span className="muted">Nothing yet</span>;
+  const cap = spend.caps.perRepoMonthlyUsd;
+  if (cap === undefined) return money(spent.usd);
+  const share = shareOf(spent.usd, cap);
+  return (
+    <>
+      {money(spent.usd)} <span className="muted">{`of ${money(cap)} (${percent(share)})`}</span>
+      <Meter share={share} label={`${percent(share)} of the cap`} />
+    </>
   );
 }
 
@@ -164,14 +170,16 @@ export function Repository({
   const allFindings = findings.length < DASHBOARD_LIST_LIMITS.findings;
   const allRuns = runs.length < DASHBOARD_LIST_LIMITS.runs;
   const atLeast = (value: number) => `${count(value)}${allFindings ? "" : "+"}`;
+  const blocking = findings.filter(isBlocking).length;
+  const all = routePath({ page: "findings", repo });
   const facts: [string, ReactNode][] = [
-    ["Open findings", atLeast(findings.length)],
-    // The most severe come first, so only a list that's all blocking can miss some.
+    ["Open findings", <LocalLink href={all}>{atLeast(findings.length)}</LocalLink>],
     [
       "Blocking",
-      findings.every(isBlocking)
-        ? atLeast(findings.length)
-        : count(findings.filter(isBlocking).length),
+      <LocalLink href={`${all}&severity=blocking`}>
+        {/* The most severe come first, so only a list that's all blocking can miss some. */}
+        {blocking === findings.length ? atLeast(blocking) : count(blocking)}
+      </LocalLink>,
     ],
     ["Last run", <Ago iso={runs[0]?.createdAt} />],
     ["Spent this month", <Spent repo={repo} spend={spend} />],
@@ -203,7 +211,10 @@ export function Repository({
         )}
         {pulls.length > SHOWN ? (
           <p className="muted">
-            {`The first ${SHOWN} of ${pulls.length}, blocking first. The rest are in Findings and Runs.`}
+            {`The first ${SHOWN} of ${pulls.length}, blocking first. The rest are in `}
+            <RouteLink route={{ page: "findings", repo }}>Findings</RouteLink>
+            {" and "}
+            <RouteLink route={{ page: "runs", repo }}>Runs</RouteLink>.
           </p>
         ) : undefined}
         {allFindings && allRuns ? undefined : (
