@@ -511,6 +511,85 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     expect(ticked()).toEqual(["generic", "security", "typescript", "react"]);
   });
 
+  it.each([
+    ["nothing else", [], ["generic", "security"]],
+    ["another ticked", ["react"], ["generic", "security", "react"]],
+  ])(
+    "doesn't bring back a rule pack unticked after a save whose answer was lost, with %s",
+    async (_name, also, want) => {
+      const org = makeOrg({
+        availableRulePacks: ["generic", "security", "typescript", "react", "node-api"].map(
+          (id) => ({ id, title: `${id} pack`, description: "", mandatory: false }),
+        ),
+      });
+      const inOrder = (list: readonly string[]) => [...list].sort((a, b) => a.localeCompare(b));
+      let stored = org.selectedRulePacks;
+      let lose: "throw" | 502 | undefined;
+      // The API: one list, changed when `was` is the stored one. The answer can be lost after.
+      vi.stubGlobal("fetch", (_path: string, { body }: { body: string }) => {
+        const { rulepacks, was } = JSON.parse(body) as { rulepacks: string[]; was: string[] };
+        const fits = inOrder(was).join() === inOrder(stored).join();
+        if (fits) stored = rulepacks;
+        if (lose === "throw") return Promise.reject(new TypeError("Failed to fetch"));
+        if (lose !== undefined) return Promise.resolve(new Response("{}", { status: lose }));
+        return Promise.resolve(
+          fits
+            ? Response.json({ rulepacks, state: { ...org, selectedRulePacks: stored } })
+            : Response.json({ error: "changed", rulepacks: stored }, { status: 409 }),
+        );
+      });
+      const box = (id: string) =>
+        screen.getByRole("checkbox", { name: new RegExp(id) }) as HTMLInputElement;
+      const ticked = () =>
+        org.availableRulePacks.map(({ id }) => id).filter((id) => box(id).checked);
+      const save = async (says: RegExp) => {
+        fireEvent.click(screen.getByRole("button", { name: "Save rule packs" }));
+        await screen.findByText("Saving…");
+        await waitFor(() => expect(screen.queryByText("Saving…")).toBeNull());
+        expect(screen.getByText(says)).toBeTruthy();
+      };
+      /** Ticks typescript and saves it, loses the answer, then unticks it. */
+      const start = async (how: "throw" | 502) => {
+        cleanup();
+        stored = org.selectedRulePacks;
+        renderSettings(
+          <SettingsPage settings={[]} owner={true} login="alice" org={org} />,
+          "repositories",
+        );
+        fireEvent.click(box("typescript"));
+        lose = how;
+        await save(/Failed to fetch|502/);
+        expect(stored).toContain("typescript");
+        fireEvent.click(box("typescript"));
+        for (const id of also) fireEvent.click(box(id));
+      };
+      for (const how of ["throw", 502] as const) {
+        await start(how);
+        // Nobody else changed anything, so this one is saved at once.
+        lose = undefined;
+        await save(/Saved default rule packs/);
+        expect(ticked()).toEqual(want);
+        expect(inOrder(stored)).toEqual(inOrder(want));
+
+        // The next answer is lost too, for a list that wasn't stored.
+        await start(how);
+        await save(/Failed to fetch|502/);
+        lose = undefined;
+        await save(/Saved default rule packs/);
+        expect(inOrder(stored)).toEqual(inOrder(want));
+
+        // Someone else added one to the list that was stored meanwhile.
+        await start(how);
+        lose = undefined;
+        stored = [...stored, "node-api"];
+        await save(/Save again to keep them/);
+        expect(ticked()).toEqual([...want, "node-api"]);
+        await save(/Saved default rule packs/);
+        expect(inOrder(stored)).toEqual(inOrder([...want, "node-api"]));
+      }
+    },
+  );
+
   it("shows the sign-in when a card is saved after the session has ended (NIC-2722)", async () => {
     // Every request is answered 401.
     vi.stubGlobal("fetch", () => Promise.resolve(new Response("{}", { status: 401 })));

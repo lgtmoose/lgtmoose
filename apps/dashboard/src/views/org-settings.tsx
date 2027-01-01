@@ -101,6 +101,8 @@ export function useOrgSettings({
   /** The ones sent by a save whose answer was lost: to send again, whatever is stored. */
   const [keptRepos, setKeptRepos] = useState<ReadonlySet<string>>(new Set());
   const [packsDraft, setPacksDraft] = useState<ReadonlySet<string>>();
+  /** The lists sent by saves whose answer was lost: any of them may be the stored one by now. */
+  const [lostPacks, setLostPacks] = useState<readonly ReadonlySet<string>[]>([]);
   const [linearApiKey, setLinearApiKey] = useState("");
   const [linearTeamKeys, setLinearTeamKeys, teamKeysEdited] = useDraft(
     (state?.tickets.linear.teamKeys ?? []).join(", "),
@@ -129,7 +131,8 @@ export function useOrgSettings({
   if (state === undefined) return undefined;
   const { selectedRulePacks } = state;
   const selectedPacks = packsDraft ?? new Set(selectedRulePacks);
-  const packsEdited = packsDraft !== undefined && !sameIds(packsDraft, selectedRulePacks);
+  const packsEdited =
+    lostPacks.length > 0 || (packsDraft !== undefined && !sameIds(packsDraft, selectedRulePacks));
   const changedRepos = state.repositories.flatMap(({ repo, enabled }) => {
     const wanted = repoEnabled[repo] ?? enabled;
     return wanted === enabled && !keptRepos.has(repo) ? [] : [{ repo, enabled: wanted }];
@@ -192,24 +195,41 @@ export function useOrgSettings({
     }
   }
 
-  async function saveRulePacks(): Promise<void> {
+  async function saveRulePacks(was: readonly string[] = selectedRulePacks): Promise<void> {
     forget("packs");
     setBusyKey("rulepacks");
     setPackMsg("");
+    /** It may have been stored all the same: what's ticked now stays to send. */
+    const keep = () => {
+      setLostPacks((now) => [...now, selectedPacks]);
+      setPacksDraft(selectedPacks);
+    };
     try {
       const res = await post("/api/org/settings/rule-packs", {
         rulepacks: [...selectedPacks],
-        was: selectedRulePacks,
+        was,
       });
       if (res.status === 409 && Array.isArray(res.body.rulepacks)) {
         const stored = res.body.rulepacks as string[];
-        // The stored list, with what was ticked or unticked here done to it.
-        const mine = new Set([
-          ...stored.filter((id) => selectedPacks.has(id) || !selectedRulePacks.includes(id)),
-          ...[...selectedPacks].filter((id) => !selectedRulePacks.includes(id)),
-        ]);
+        // This page's own earlier save, whose answer was lost: nobody else's change to show.
+        if (!sameIds(new Set(was), stored) && lostPacks.some((lost) => sameIds(lost, stored))) {
+          setState((now) => now && { ...now, selectedRulePacks: stored });
+          await saveRulePacks(stored);
+          return;
+        }
+        // The stored list, with what was ticked or unticked here, since the page loaded or since a
+        // save whose answer was lost, done to it.
+        const before = [new Set(selectedRulePacks), ...lostPacks];
+        const changed = (id: string) =>
+          before.some((list) => list.has(id) !== selectedPacks.has(id));
+        const mine = new Set(
+          [...new Set([...stored, ...selectedPacks])].filter((id) =>
+            changed(id) ? selectedPacks.has(id) : stored.includes(id),
+          ),
+        );
         setState((now) => now && { ...now, selectedRulePacks: stored });
         setPacksDraft(mine);
+        setLostPacks([]);
         refuse(
           "packs",
           setPackMsg,
@@ -220,6 +240,7 @@ export function useOrgSettings({
         return;
       }
       if (res.status >= 400) {
+        if (res.status >= 500) keep();
         refuse(
           "packs",
           setPackMsg,
@@ -230,9 +251,13 @@ export function useOrgSettings({
       const next = res.body.state as OrgSettingsState | undefined;
       if (next !== undefined) setState(next);
       setPacksDraft(undefined);
+      setLostPacks([]);
       setPackMsg("Saved default rule packs.");
     } catch (error) {
-      await changeFailed(error, (why) => refuse("packs", setPackMsg, why));
+      await changeFailed(error, (why) => {
+        keep();
+        refuse("packs", setPackMsg, why);
+      });
     } finally {
       setBusyKey(undefined);
     }
