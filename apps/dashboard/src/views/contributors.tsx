@@ -1,14 +1,15 @@
-import { useEffect, type ReactNode } from "react";
+import { Fragment, useEffect, type ReactNode } from "react";
 import { SignedOut, api, errorText } from "../api.js";
 import { RouteLink } from "../components.js";
 import { authLabel, count, when } from "../format.js";
 import { usePage } from "../page.js";
 import type { Contributors, OrphanedCredential, Waiting } from "../types.js";
 import { Button, Card, EmptyState, PageHeader } from "../ui/kit.js";
-import { othersPulls } from "./credential-status.js";
+import { othersPulls, ownPulls } from "./credential-status.js";
 import { OwnCredential, removeAccount } from "./own-accounts.js";
 import { CardStatus, takeAfterChange, useSendChange, type AfterChange } from "./own-credential.js";
 import { Team } from "./team.js";
+import { PullLink } from "./waiting.js";
 
 export interface ContributorsData {
   data: Contributors;
@@ -87,6 +88,24 @@ function Orphaned({
   );
 }
 
+/** An owner's line about their own pull requests that wait: the API sends only owners any. */
+function YoursWait({ data, waiting }: ContributorsData): ReactNode {
+  const pulls = ownPulls(data, waiting);
+  if (pulls.length === 0) return undefined;
+  return (
+    <p>
+      {pulls.length === 1 ? "Your pull request " : "Your pull requests "}
+      {pulls.map((pull, index) => (
+        <Fragment key={`${pull.repo}#${pull.number}`}>
+          {index === 0 ? "" : ", "}
+          <PullLink repo={pull.repo} number={pull.number} />
+        </Fragment>
+      ))}
+      {pulls.length === 1 ? " waits" : " wait"} until you store credentials.
+    </p>
+  );
+}
+
 /** An owner's line about pull requests that wait on someone else's credentials. */
 function OthersWait({ data, waiting, waitingError }: ContributorsData): ReactNode {
   const pulls = othersPulls(data, waiting).length;
@@ -99,7 +118,7 @@ function OthersWait({ data, waiting, waitingError }: ContributorsData): ReactNod
     <p>
       {waitingError === undefined
         ? wait
-        : "Couldn't check whether pull requests wait on someone else's credentials."}{" "}
+        : "Couldn't check whether pull requests wait on credentials."}{" "}
       <RouteLink route={{ page: "contributors", view: "team" }}>
         {waitingError === undefined ? "See who to ask" : "See why"}
       </RouteLink>
@@ -149,6 +168,7 @@ export function ContributorsPage({
             : "Owners of your organization see everyone's status, never a credential."
         } A token from claude setup-token lasts ${data.lifetimeDays} days; it's flagged from day ${data.warningDays}. API keys and access tokens show no expiry.`}
       />
+      <YoursWait {...props} />
       {owner ? <OthersWait {...props} /> : undefined}
       <div className="credentials">
         {providers.map((provider) => (

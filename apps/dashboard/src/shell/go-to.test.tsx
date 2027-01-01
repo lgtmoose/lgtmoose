@@ -59,6 +59,7 @@ describe("what Go to finds", () => {
     expect(places(ME, "team")).toEqual([]);
     expect(places(owner, "team")).toEqual([["Team", "/contributors?view=team"]]);
     expect(places(owner, "")).toEqual([["Contributors", "/contributors"]]);
+    expect(contributorPlaces(owner, false).map(({ label }) => label)).toEqual(["Your credentials"]);
   });
 
   it("finds an owner's sections of Settings by their names, once something is typed", () => {

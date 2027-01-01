@@ -345,7 +345,10 @@ export function App({
         // Anyone else sees their own credentials at the team's address.
         if (route.page === "contributors" && !isActiveOwner(user)) route = { page: "contributors" };
         const content = await loadPage(route, user, activeExtensions, onByoAlerts, (count) => {
-          if (current()) setTeam(count);
+          if (!current()) return;
+          setTeam(count);
+          // Not set up, so there's no team to name the page after.
+          if (count === undefined) route = { page: "contributors" };
         });
         if (!current()) return;
         if (route.page === "settings") settingsLoad.current = load;
@@ -538,7 +541,7 @@ export function App({
             key={me.activeTenantId ?? ""}
             menu={groups}
             sections={settingsPlaces(me)}
-            parts={contributorPlaces(me)}
+            parts={contributorPlaces(me, team !== undefined)}
             route={route}
             open={goToOpen}
             onOpenChange={setGoToOpen}

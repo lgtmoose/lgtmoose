@@ -12,7 +12,7 @@ import { Section } from "../ui/section.js";
  */
 
 /** The PR's link on GitHub, or its name alone when it isn't a valid one. */
-function PullLink({ repo, number }: { repo: string; number: number }): ReactNode {
+export function PullLink({ repo, number }: { repo: string; number: number }): ReactNode {
   const name = `${repo}#${number}`;
   const href = pullRequestUrl(repo, number);
   return href === undefined ? name : <A href={href}>{name}</A>;

@@ -3,7 +3,13 @@ import { authLabel, NOT_HERE, payerLabel, runsOnLabel, when } from "../format.js
 import type { ContributorRow, CredentialStatus } from "../types.js";
 import { Badge, PageHeader } from "../ui/kit.js";
 import { Section } from "../ui/section.js";
-import { expiryText, lastUseText, needAttention, problemOf } from "./credential-status.js";
+import {
+  expiryText,
+  lastUseText,
+  needAttention,
+  othersPulls,
+  problemOf,
+} from "./credential-status.js";
 import type { ContributorsData } from "./contributors.js";
 import { List, type Column } from "./list.js";
 import { WaitingSection } from "./waiting.js";
@@ -113,8 +119,11 @@ export function Team(props: ContributorsData): ReactNode {
         title="Team"
         description={`Everyone else who opened a pull request LGTMoose reviewed in ${data.ownerOrgs.join(", ")}'s repositories. As an owner you see each person's status, never a credential, and only they can store new ones. A token from claude setup-token lasts ${data.lifetimeDays} days; it's flagged from day ${data.warningDays}. API keys and access tokens show no expiry.`}
       />
-      {/* PRs turned away for their author's credentials (the access gate). */}
-      <WaitingSection data={waiting} loadError={waitingError} />
+      {/* PRs turned away for their author's credentials (the access gate); the first tab has yours. */}
+      <WaitingSection
+        data={waiting && { ...waiting, pulls: othersPulls(data, waiting) }}
+        loadError={waitingError}
+      />
       <Section
         title="Everyone else's credentials"
         description="A row per person and personal provider."

@@ -25,7 +25,7 @@ import type { Finding, Learning, Me, PullRequestState, Run } from "../types.js";
 import { Button, EmptyState, PageHeader } from "../ui/kit.js";
 import { Section } from "../ui/section.js";
 import { loadContributors, type ContributorsData } from "./contributors.js";
-import { problemOf, waitingPulls, type Problem } from "./credential-status.js";
+import { othersPulls, ownPulls, problemOf, type Problem } from "./credential-status.js";
 import { loadFindings, type FindingsReply } from "./findings.js";
 import { useFreshDates } from "./list.js";
 import { LatestRuns } from "./pull-request.js";
@@ -247,7 +247,7 @@ function othersTodo(theirs: readonly (Problem & { login: string; providerId: str
 
 /**
  * Your own credentials that need looking at, each on its line; then other people's, which only
- * an owner is sent, and how many pull requests wait on someone's.
+ * an owner is sent, and how many pull requests wait on yours and on theirs.
  */
 function credentialTodos({ data, waiting, waitingError }: ContributorsData): Todo[] {
   if (!data.available) return [];
@@ -272,9 +272,21 @@ function credentialTodos({ data, waiting, waitingError }: ContributorsData): Tod
       action: { href: CONTRIBUTORS, label: "Store new ones", about: providerId },
     }));
   const others = problems.filter(({ you }) => !you);
-  const pulls = waitingPulls(waiting).length;
+  const yours = ownPulls(data, waiting);
+  const [first] = yours;
+  const pulls = othersPulls(data, waiting).length;
   return [
     ...own,
+    ...(first === undefined
+      ? []
+      : [
+          {
+            key: "own waiting",
+            rank: "own credentials broken",
+            what: `${yours.length === 1 ? `Your pull request ${first.repo}#${first.number} waits` : `${count(yours.length)} of your pull requests wait`} until you store credentials.`,
+            action: { href: CONTRIBUTORS, label: "Store yours", about: "your pull requests" },
+          } satisfies Todo,
+        ]),
     ...othersTodo(others.filter(({ broken }) => broken)),
     ...othersTodo(others.filter(({ broken }) => !broken)),
     ...(pulls === 0
