@@ -110,7 +110,39 @@ The admin page is at `https://coworker.example.com/admin`, and people connect to
 - **Stopping:** `docker compose stop`. The worker lets the turn under way finish and starts no other. A turn cut short anyway runs again once its lease runs out.
 - **Changing a secret or the config:** write the new secret with `sudo tee`, as in step 5, or edit the config, then run `docker compose restart chat worker`. The services read both when they start. The database password is the exception: Postgres set it when it first created its data. To change it, or to replace every credential after a leak, follow [Revoking the coworker's credentials](coworker-revoke.md#under-docker-compose).
 - **Logs:** `docker compose logs chat worker`. When the coworker says something went wrong, the worker's log has a line with the step that failed and the kind of error, never anyone's text. The worker's metrics are lines in its log in CloudWatch's embedded metric format. The logs name Slack user and channel ids in some lines. Docker keeps up to about 50 MB of them for each service, the oldest dropped first, with no limit on age. `docker compose down` removes the containers and their logs and keeps the database; `docker compose up -d` starts them again. To send the logs elsewhere, set `logging` for the services in a `compose.override.yaml`.
-- **Backups:** the Postgres data is in the `coworker_postgres` volume. Back it up outside the checkout, readable by you alone, for example `(umask 077; docker compose exec -T postgres pg_dump -U coworker coworker > ~/coworker-$(date +%F).sql)`. Keep the dump as carefully as the database: it holds what [What the coworker keeps](coworker-privacy.md) lists.
+- **Backups:** the Postgres data is in the `coworker_postgres` volume. Back it up outside the checkout, readable by you alone, for example `(umask 077; docker compose exec -T postgres pg_dump -U coworker coworker > ~/coworker-$(date +%F).sql)`. Keep the dump as carefully as the database: it holds what [What the coworker keeps](coworker-privacy.md) lists. Nothing deletes a dump, so delete old ones yourself: a person the coworker was told to forget is still in each dump from before. Also keep a copy of `.env`, `coworker.config.json`, `secrets/` and, if you made one, `compose.override.yaml`. Keep it apart from the dumps: `secrets/coworker-grant-key` opens the sign-ins and webhook secrets in them, and without it everyone has to connect again.
+
+### Restoring a backup
+
+A restored database is as it was when you made the dump. Started as usual, the coworker would at once answer questions that were open then and run routines deleted since, and a person it was told to forget would be back. So start it paused, and redo what changed first. Use the release that made the dump, or a newer one. Run the commands in `deploy/coworker`.
+
+1. If the old coworker still runs, an admin runs `/coworker pause` in Slack, then `/coworker people list` and `/coworker spend`, and keeps both replies. A few minutes later, stop it and save its logs, which say what was forgotten and changed since the dump ([the lines to look for](coworker-restore.md#1-pause-the-coworker)):
+
+   ```sh
+   docker compose stop chat worker
+   (umask 077; docker compose logs --no-log-prefix chat worker > ~/coworker-logs.txt)
+   ```
+
+   Also make a new dump of its database, as above, in case you need to go back.
+
+2. On a new computer, put the copies of `.env`, `coworker.config.json`, `secrets/` and `compose.override.yaml` in `deploy/coworker`, and give the files their owners and modes, as in [step 1](#1-set-the-settings-and-the-config) and [step 2](#2-write-the-secrets). Make sure the old computer's coworker never starts again, and point your host name at the new one.
+3. Put the dump in an empty database, and pause the coworker in it. This deletes what the database holds now:
+
+   ```sh
+   docker compose up -d --wait postgres
+   docker compose exec -T postgres dropdb -U coworker --maintenance-db=postgres --if-exists coworker
+   docker compose exec -T postgres createdb -U coworker --maintenance-db=postgres coworker
+   docker compose exec -T postgres psql -U coworker -d coworker -q -v ON_ERROR_STOP=1 --single-transaction < ~/coworker-<date>.sql
+   docker compose exec -T postgres psql -U coworker -d coworker -c "insert into coworker_pauses (scope, paused_by) values ('all', 'restore:dump') on conflict do nothing"
+   ```
+
+   The last command prints `INSERT 0 1`, or `INSERT 0 0` if the coworker was paused when you made the dump. If any command fails, don't go on.
+
+4. Run `docker compose up -d --build`. The worker applies any newer migrations. The admin page says that the coworker is paused.
+5. While it's paused, do again what was done since the dump: first each forget, then the changes to channels, writes and people, then the routines, their webhooks and the sign-ins that people disconnected. [After the restore](coworker-restore.md#after-the-restore) says how for each, and what to do about the month's spend.
+6. An admin runs `/coworker resume`, and asks it one question.
+
+Then delete the logs you saved, and the dump of the old database once you don't need it.
 
 ### When the model refuses a call
 
@@ -168,7 +200,7 @@ Only the worker gets the key. To replace it, write the new one to the same file,
 
 - **Turns:** a workspace runs at most four turns at once, as on AWS. The worker runs at most six wake-ups at once, where AWS runs a Lambda for each wake-up message, so two are left for stops and approved writes while four turns run. When approved writes hold those two as well, a stop waits until a wake-up ends.
 - **Exports and forgets:** `/coworker export` and `/coworker forget` run in the chat service. A run that can't read its settings or secrets, or a forget that fails while Slack can't take the DM that says so, is tried again for about 13 minutes, then only logged, and the admin isn't told; a retry still waiting when the chat service stops is dropped. Any other request that fails tells the admin, as on AWS. The admin gets no word of a retry, so don't run the command again within those 13 minutes: a forget run twice says the second time that nothing matched, and an export run twice sends the data twice.
-- **Restores:** [Restoring the coworker's database](coworker-restore.md) is for AWS only. There are no restore steps for docker compose yet.
+- **Restores:** you restore a dump by hand, and pause the coworker in it yourself ([Restoring a backup](#restoring-a-backup)). On AWS, the deploy does both.
 - **Missed summaries and routines:** a weekly summary whose Monday 09:00 UTC passed while the worker was down is skipped, not sent late. One that fails is tried twice more, after 1 and then 2 minutes, unless the worker stops meanwhile. A routine's runs missed while the worker was down aren't all made up: as on AWS, the first check after it is back starts the routine once, late. The worker checks for due routines once a minute.
 - **No network:** while the worker can't reach Slack, as in the first minute after a power cut, questions, approved writes and due routines wait, and go on once Slack answers. It asks Slack again when the last answer is 20 seconds old, and starts nothing on one older than a minute, so work that starts within a minute after the network drops can still fail. The log says `coworker: Slack can't be reached; work waits`.
 - **Metrics:** no CloudWatch alarms or dashboards. The metric lines are in the worker's log.
