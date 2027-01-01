@@ -149,6 +149,16 @@ describe("createModel when the provider is busy", () => {
       await expect(send(apiError(status, "error"))).rejects.toBeInstanceOf(ModelAccountError);
     }
     await expect(send(apiError(400, "error"))).rejects.not.toBeInstanceOf(ModelAccountError);
+    // A limit the team set itself (NIC-2706).
+    for (const whose of ["", "workspace "]) {
+      const message = `You have reached your specified ${whose}API usage limits. You will regain access on 2027-02-01 at 00:00 UTC.`;
+      const body = { error: { type: "invalid_request_error", message } };
+      const ownLimit = Anthropic.APIError.generate(400, body, undefined, new Headers());
+      await expect(send(ownLimit)).rejects.toMatchObject({
+        name: "ModelAccountError",
+        message: "The model provider's spending limit is reached.",
+      });
+    }
     const noCredit = Anthropic.APIError.generate(
       400,
       { error: { message: "Your credit balance is too low to access the Anthropic API." } },
