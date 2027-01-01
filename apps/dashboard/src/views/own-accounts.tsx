@@ -5,13 +5,24 @@ import {
   accountState,
   authLabel,
   ownCardMode,
+  payerLabel,
   removeConfirmText,
+  restReason,
+  runsOnLabel,
   storedStatus,
   tokenChangeMessage,
+  when,
 } from "../format.js";
 import { usePage } from "../page.js";
-import type { Contributors, OwnAccount, OwnAccounts, ProviderForms } from "../types.js";
+import type {
+  ContributorRow,
+  Contributors,
+  OwnAccount,
+  OwnAccounts,
+  ProviderForms,
+} from "../types.js";
 import { Badge, Button, Card, TextField } from "../ui/kit.js";
+import { lastUseText } from "./credential-status.js";
 import {
   CardStatus,
   StoreForm,
@@ -80,10 +91,13 @@ const said = (label: string | undefined, message: string) =>
  */
 export function OwnCredential({
   data,
+  you,
   provider,
   said: message,
 }: {
   data: Contributors;
+  /** Your own row: how reviews use what's stored. */
+  you: ContributorRow | undefined;
   provider: ProviderForms;
   said: AfterChange | undefined;
 }): ReactNode {
@@ -146,11 +160,64 @@ export function OwnCredential({
       </>
     );
   }
+  // The accounts below say when each can be used again.
+  const saysRest = mode === "accounts" && own?.accounts.some(({ state }) => state !== "ready");
   const what = (own?.accounts.length ?? 0) > 1 ? "accounts" : "credential";
   return (
     <Card title={`Your ${provider.providerId} ${what} (${provider.harness})`}>
-      <div className="credential">{content}</div>
+      <div className="credential">
+        {you === undefined ? undefined : (
+          <Use you={you} providerId={provider.providerId} withRest={saysRest !== true} />
+        )}
+        {content}
+      </div>
     </Card>
+  );
+}
+
+/** How your reviews use a provider: of several accounts, the one they'd use now. */
+function Use({
+  you,
+  providerId,
+  withRest,
+}: {
+  you: ContributorRow;
+  providerId: string;
+  /** Whether to say until when it can't be used. */
+  withRest: boolean;
+}): ReactNode {
+  const status = you.credentials.find((one) => one.providerId === providerId);
+  if (status === undefined) return undefined;
+  const facts: [string, ReactNode][] = [
+    ["Reviews run on", runsOnLabel({ ...you, ...status })],
+    // Each of several accounts says its own.
+    [
+      "Kind",
+      status.auth === undefined || status.accounts !== undefined
+        ? undefined
+        : authLabel(status.auth),
+    ],
+    ["Paid by", status.payer === undefined ? undefined : payerLabel(status.payer)],
+    ["Last used", status.lastUsedAt === undefined ? undefined : when(status.lastUsedAt)],
+    ["Last use", status.lastUse === undefined ? undefined : lastUseText(status)],
+    [
+      "Cooling down",
+      status.coolingDownUntil === undefined || !withRest
+        ? undefined
+        : `Until ${when(status.coolingDownUntil)} (${restReason(status.coolingDownReason)})`,
+    ],
+  ];
+  return (
+    <dl className="setting__meta credential__use">
+      {facts.map(([term, value]) =>
+        value === undefined ? undefined : (
+          <div key={term}>
+            <dt>{term}</dt>
+            <dd>{value}</dd>
+          </div>
+        ),
+      )}
+    </dl>
   );
 }
 

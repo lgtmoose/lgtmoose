@@ -1,5 +1,7 @@
 import * as RadixMenu from "@radix-ui/react-dropdown-menu";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { LocalLink } from "../components.js";
+import { routePath } from "../format.js";
 import type { Me } from "../types.js";
 import { chooseTheme, themeChoice, type ThemeChoice } from "../ui/theme.js";
 import { Icon } from "./icons.js";
@@ -148,10 +150,11 @@ function signOut(): void {
   });
 }
 
-/** Who is signed in, and a menu with the theme and Sign out. */
+/** Who is signed in, and a menu with the theme, their own credentials and Sign out. */
 export function AccountMenu({ me }: { me: Me }): ReactNode {
+  const [open, setOpen] = useState(false);
   return (
-    <RadixMenu.Root modal={false}>
+    <RadixMenu.Root modal={false} open={open} onOpenChange={setOpen}>
       <RadixMenu.Trigger className="sidebar-menu sidebar-menu--button">
         <Initial name={me.login} round />
         <span className="sidebar-menu__name">
@@ -166,6 +169,11 @@ export function AccountMenu({ me }: { me: Me }): ReactNode {
           <RadixMenu.Label className="menu__label">Theme</RadixMenu.Label>
           <ThemeChoices />
           <RadixMenu.Separator className="menu__separator" />
+          <RadixMenu.Item className="menu__item" asChild>
+            <LocalLink href={routePath({ page: "contributors" })} onClick={() => setOpen(false)}>
+              Your credentials
+            </LocalLink>
+          </RadixMenu.Item>
           <RadixMenu.Item className="menu__item" onSelect={signOut}>
             Sign out
           </RadixMenu.Item>

@@ -5,7 +5,7 @@ import { App } from "../router.js";
 import { openMenu, stubApi, stubRadixDom } from "../testing.js";
 import type { Me } from "../types.js";
 import { placesFor, type Searched } from "./go-to-results.js";
-import { navGroups, settingsPlaces } from "./nav.js";
+import { contributorPlaces, navGroups, settingsPlaces } from "./nav.js";
 
 const ME: Me = {
   login: "ada",
@@ -46,6 +46,20 @@ describe("what Go to finds", () => {
     );
     // Only an owner has Settings, here as in the menu.
     expect(hrefs("settings")).toEqual([]);
+  });
+
+  it("finds the parts of Contributors by their names, an owner's team too", () => {
+    const places = (me: Me, text: string) =>
+      placesFor(text, navGroups(me, [], undefined), SEARCHED, undefined, [], contributorPlaces(me))
+        .filter(({ label }) => label === "Pages")
+        .flatMap((group) => group.places.map(({ label, href }) => [label, href]))
+        .filter(([, href]) => href?.startsWith("/contributors"));
+    const owner: Me = { ...ME, orgs: ["acme"], ownerOrgs: ["acme"] };
+    expect(places(ME, "cred")).toEqual([["Your credentials", "/contributors"]]);
+    expect(places(ME, "team")).toEqual([]);
+    expect(places(owner, "team")).toEqual([["Team", "/contributors?view=team"]]);
+    expect(places(owner, "")).toEqual([["Contributors", "/contributors"]]);
+    expect(contributorPlaces(owner, false).map(({ label }) => label)).toEqual(["Your credentials"]);
   });
 
   it("finds an owner's sections of Settings by their names, once something is typed", () => {

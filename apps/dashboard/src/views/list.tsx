@@ -1,5 +1,5 @@
 /**
- * The list on the Findings and Runs pages: filters, search and sorting, all kept in the address,
+ * The list on the Findings and Runs pages and Contributors' Team tab: filters, search and sorting, all kept in the address,
  * over the rows the API sent. The address is the only store, so a link shows someone else the same
  * list, and Back or a reload brings it back.
  */
@@ -33,26 +33,33 @@ export interface Filter<Row> {
   matches: (row: Row, value: string) => boolean;
 }
 
-interface ListProps<Row extends { id: string; repo: string }> {
+interface ListProps<Row extends { id: string; repo?: string }> {
   /** What a row is, such as "open finding". */
   noun: string;
   rows: readonly Row[];
   /** The most rows the API sends for this page: a list this long may be cut off. */
-  limit: number;
+  limit?: number;
   /** Which rows the API keeps when it cuts the list off, such as "most severe". */
-  kept: string;
-  repo: string | undefined;
+  kept?: string;
+  /** Whether choosing a repository loads its own rows: `repo`, once one is. */
+  byRepo?: boolean;
+  repo?: string | undefined;
   filters: readonly Filter<Row>[];
   search?: { label: string; text: (row: Row) => string };
   columns: readonly Column<Row>[];
   /** The sort without one in the address; "-" before a column's key for descending. */
-  defaultSort: string;
+  defaultSort?: string;
+  /** In place of `defaultSort`: what to call the order `rows` are in. */
+  givenOrder?: string;
   /** One pull request's page: each row as a card, in the API's order, in place of the table. */
   card?: ((row: Row) => ReactNode) | undefined;
   empty: string;
 }
 
 const ALL = "all";
+
+/** The choice of sort that's the rows' own order. */
+const GIVEN = "given";
 
 /** A date as how long ago it was, with the exact time on hover and for screen readers. */
 export function Ago({ iso }: { iso: string | undefined }): ReactNode {
@@ -67,7 +74,11 @@ export function Ago({ iso }: { iso: string | undefined }): ReactNode {
 }
 
 /** The repositories to choose from: every reviewed one, or those in the list until that's known. */
-function useRepositories(rows: readonly { repo: string }[], repo: string | undefined, on: boolean) {
+function useRepositories(
+  rows: readonly { repo?: string }[],
+  repo: string | undefined,
+  on: boolean,
+) {
   const [known, setKnown] = useState<readonly string[]>([]);
   useEffect(() => {
     if (!on) return undefined;
@@ -83,7 +94,11 @@ function useRepositories(rows: readonly { repo: string }[], repo: string | undef
       left = true;
     };
   }, [on]);
-  const names = new Set([...known, ...rows.map((row) => row.repo), ...(repo ? [repo] : [])]);
+  const names = new Set([
+    ...known,
+    ...rows.flatMap((row) => row.repo ?? []),
+    ...(repo ? [repo] : []),
+  ]);
   return [...names].sort((a, b) => a.localeCompare(b));
 }
 
@@ -131,16 +146,18 @@ function addressWith(changes: Readonly<Record<string, string | undefined>>): str
 /** How long typing pauses before the search goes in the address: browsers limit those changes. */
 const SEARCH_PAUSE_MS = 300;
 
-export function List<Row extends { id: string; repo: string }>({
+export function List<Row extends { id: string; repo?: string }>({
   noun,
   rows,
-  limit,
-  kept,
+  limit = Infinity,
+  kept = "first",
+  byRepo = false,
   repo: givenRepo,
   filters,
   search,
   columns,
-  defaultSort,
+  defaultSort = "",
+  givenOrder,
   card,
   empty,
 }: ListProps<Row>): ReactNode {
@@ -156,7 +173,7 @@ export function List<Row extends { id: string; repo: string }>({
   useLayoutEffect(() => () => window.clearTimeout(typing.current), []);
 
   const repo = givenRepo?.toLowerCase();
-  const pickRepo = card === undefined;
+  const pickRepo = byRepo && card === undefined;
   const repositories = useRepositories(rows, repo, pickRepo);
 
   const change = (key: string, value: string | undefined) => {
@@ -200,6 +217,10 @@ export function List<Row extends { id: string; repo: string }>({
 
   /** Sorts by a column, its usual way round first; by the one already sorted by, the other way. */
   const sortOn = (key: string) => {
+    if (key === GIVEN) {
+      change("sort", undefined);
+      return;
+    }
     const first = columns.find((one) => one.key === key)?.descending === true ? -1 : 1;
     const next = (sort?.key === key ? -sort.sign : first) === 1 ? key : `-${key}`;
     change("sort", next === defaultSort ? undefined : next);
@@ -221,6 +242,10 @@ export function List<Row extends { id: string; repo: string }>({
   };
 
   const cutOff = rows.length >= limit;
+  const order =
+    sort === undefined
+      ? givenOrder?.toLowerCase()
+      : `sorted by ${sort.heading}, ${sort.sign === 1 ? "ascending" : "descending"}`;
   const plural = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
   const whole = cutOff ? `the ${kept} ${plural(rows.length)}` : plural(rows.length);
   let count = filtered ? `${shown.length} of ${whole} match` : whole;
@@ -360,23 +385,29 @@ export function List<Row extends { id: string; repo: string }>({
             );
           })}
           {/* Instead of the table's headings on a narrow screen: app.css shows one or the other. */}
-          {card === undefined && rows.length > 0 && sort !== undefined ? (
+          {card === undefined && rows.length > 0 ? (
             <div className="filters__sort">
               <Select
                 label="Sort by"
-                value={sort.key}
-                options={columns
-                  .filter((column) => column.sortBy !== undefined)
-                  .map(({ key, heading }) => ({ value: key, label: heading }))}
+                value={sort?.key ?? GIVEN}
+                options={[
+                  ...(givenOrder === undefined ? [] : [{ value: GIVEN, label: givenOrder }]),
+                  ...columns
+                    .filter((column) => column.sortBy !== undefined)
+                    .map(({ key, heading }) => ({ value: key, label: heading })),
+                ]}
                 onChange={sortOn}
               />
-              <button
-                type="button"
-                aria-label={sort.sign === 1 ? "Sort descending" : "Sort ascending"}
-                onClick={() => sortOn(sort.key)}
-              >
-                <span aria-hidden="true">{sort.sign === 1 ? "↑" : "↓"}</span>
-              </button>
+              {sort === undefined ? undefined : (
+                <button
+                  type="button"
+                  className="filters__way"
+                  aria-label={sort.sign === 1 ? "Sort descending" : "Sort ascending"}
+                  onClick={() => sortOn(sort.key)}
+                >
+                  <span aria-hidden="true">{sort.sign === 1 ? "↑" : "↓"}</span>
+                </button>
+              )}
             </div>
           ) : undefined}
           {filtered || (pickRepo && repo !== undefined) ? (
@@ -397,10 +428,8 @@ export function List<Row extends { id: string; repo: string }>({
       {rows.length === 0 ? undefined : (
         <p role="status" className="list-count muted">
           {count}
-          {card === undefined && sort !== undefined ? (
-            <span className="sr-only">
-              {`, sorted by ${sort.heading}, ${sort.sign === 1 ? "ascending" : "descending"}`}
-            </span>
+          {card === undefined && order !== undefined ? (
+            <span className="sr-only">{`, ${order}`}</span>
           ) : undefined}
         </p>
       )}

@@ -227,12 +227,12 @@ describe("the Overview", () => {
       "This month's spend has reached its cap: $100.00 of $100.00. -> /settings?section=spend",
       "Your claude credentials expired. -> /contributors",
       "claude isn't used until DATE: rate limit. -> /usage",
-      "bob, cy and 1 more: credentials that stopped working. Only they can store new ones. -> /contributors",
-      "1 pull request waits until its author stores credentials. -> /contributors",
+      "bob, cy and 1 more: credentials that stopped working. Only they can store new ones. -> /contributors?view=team",
+      "1 pull request waits until its author stores credentials. -> /contributors?view=team",
       "acme/api#7 has 2 blocking findings. -> /findings?repo=acme%2Fapi&pr=7",
       "acme/api#8: a run failed. -> https://github.com/acme/api/pull/8",
       "Your codex credentials expire on DATE. -> /contributors",
-      "eve's claude credentials expire on DATE. Only they can store new ones. -> /contributors",
+      "eve's claude credentials expire on DATE. Only they can store new ones. -> /contributors?view=team",
       "2 learnings wait for approval. -> /learnings",
       "Reviews are billed. -> /settings?section=access",
     ]);
@@ -599,6 +599,33 @@ describe("the Overview", () => {
     );
     expect(fact("Blocking")?.textContent).toBe("Couldn't load");
     expect(screen.getAllByRole("link", { name: /^acme\/api#/ })).toHaveLength(5);
+  });
+
+  it("tells an owner apart from the others when their own pull requests wait", async () => {
+    const pull = (number: number, author: string) => ({ ...WAITING.pulls[0], number, author });
+    const shown = async (...pulls: object[]) => {
+      cleanup();
+      stubAll({
+        ...CALM,
+        // The same pull request, whose line the ones above replace.
+        "GET /api/runs": {
+          body: { runs: [run(9, { status: "turned_away", turnedAway: "credentials_required" })] },
+        },
+        "GET /api/contributors": { body: { ...CONTRIBUTORS, rows: [CONTRIBUTORS.rows[0]] } },
+        "GET /api/contributors/waiting": { body: { ...WAITING, pulls } },
+      });
+      show();
+      return todos();
+    };
+    const own = "Your pull request acme/api#9 waits until you store credentials. -> /contributors";
+    expect(await shown(pull(9, "Ada"))).toEqual([own]);
+    expect(await shown(pull(9, "ada"), pull(10, "carol"))).toEqual([
+      own,
+      "1 pull request waits until its author stores credentials. -> /contributors?view=team",
+    ]);
+    expect(await shown(pull(9, "ada"), pull(10, "ada"))).toEqual([
+      "2 of your pull requests wait until you store credentials. -> /contributors",
+    ]);
   });
 
   it("still shows the credentials needing attention when the waiting list fails (NIC-2558)", async () => {

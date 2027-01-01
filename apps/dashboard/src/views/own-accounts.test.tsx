@@ -2,7 +2,14 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fakeControls, renderPage, stubApi } from "../testing.js";
-import type { Contributors, OwnAccount, OwnAccounts, ProviderForms } from "../types.js";
+import type {
+  ContributorRow,
+  Contributors,
+  OwnAccount,
+  OwnAccounts,
+  ProviderForms,
+} from "../types.js";
+import { when } from "../format.js";
 import { ContributorsPage, loadContributors } from "./contributors.js";
 
 /** Your several accounts for one provider (NIC-2618). Names and tokens are made up. */
@@ -162,6 +169,48 @@ describe("with none or one", () => {
 });
 
 describe("with several", () => {
+  it("says until when they rest once: on each, or above when none is listed", () => {
+    const until = new Date(Date.now() + 3600_000).toISOString();
+    const rests = { state: "resting", restingUntil: until, restingReason: "rate_limit" } as const;
+    const row: ContributorRow = {
+      login: "ada",
+      userId: 7,
+      you: true,
+      bot: false,
+      token: "stored",
+      runsOn: "own",
+      credentials: [
+        {
+          providerId: "claude",
+          token: "stored",
+          runsOn: "own",
+          accounts: 2,
+          coolingDownUntil: until,
+          coolingDownReason: "rate_limit",
+        },
+      ],
+    };
+    show(
+      page(
+        [
+          { ...WORK, ...rests },
+          { ...PERSONAL, ...rests },
+        ],
+        {},
+        { rows: [row] },
+      ),
+    );
+    expect(screen.getAllByText(/^Resting until /)).toHaveLength(2);
+    expect(screen.getByText("Reviews run on")).toBeTruthy();
+    expect(screen.queryByText("Cooling down")).toBeNull();
+    cleanup();
+    // What's stored couldn't be checked, so there's no list.
+    show(page(undefined, {}, { rows: [row] }));
+    expect(screen.getByText("Cooling down").nextElementSibling?.textContent).toBe(
+      `Until ${when(until)} (rate limit)`,
+    );
+  });
+
   it("lists them in order, saying which is resting and until when", () => {
     const until = new Date(Date.now() + 3600_000).toISOString();
     show(
@@ -383,6 +432,12 @@ it("tells an owner how many accounts someone has", () => {
     runsOn: "own" as const,
     credentials: [credential],
   };
-  show(page([], {}, { rows: [row] }));
+  renderPage(
+    <ContributorsPage
+      view="team"
+      data={page([], {}, { scope: "owner", ownerOrgs: ["acme"], rows: [row] })}
+      waiting={undefined}
+    />,
+  );
   expect(screen.getByText("claude, 2 accounts")).toBeTruthy();
 });

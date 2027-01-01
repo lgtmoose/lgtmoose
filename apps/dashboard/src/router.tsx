@@ -21,7 +21,14 @@ import { PageProvider, type PageControls } from "./page.js";
 import { Breadcrumbs, PageError, PageSkeleton, PageTabs } from "./shell/frame.js";
 import { GoTo, GoToButton } from "./shell/go-to.js";
 import { AccountMenu, OrgSwitcher } from "./shell/menus.js";
-import { isActiveOwner, navGroups, NavLinks, settingsPlaces, type NavGroup } from "./shell/nav.js";
+import {
+  isActiveOwner,
+  navGroups,
+  NavLinks,
+  settingsPlaces,
+  contributorPlaces,
+  type NavGroup,
+} from "./shell/nav.js";
 import { CollapseButton, Drawer, useCollapsed } from "./shell/sidebar.js";
 import type { ByoAlert, Me } from "./types.js";
 import { ThemeToggle } from "./ui/theme.js";
@@ -29,6 +36,7 @@ import { Acceptance, loadAcceptance } from "./views/acceptance.js";
 import { BootstrapPage, loadBootstrap } from "./views/bootstrap.js";
 import { byoKindLabel } from "./views/byo-keys.js";
 import { ContributorsPage, loadContributors } from "./views/contributors.js";
+import { needAttention } from "./views/credential-status.js";
 import { Findings, loadFindings } from "./views/findings.js";
 import { Learnings, loadLearnings } from "./views/learnings.js";
 import { loadOverview, Overview } from "./views/overview.js";
@@ -61,6 +69,7 @@ async function loadPage(
   me: Me,
   extensions: readonly DashboardExtension[],
   onByoAlerts: (alerts: ByoAlert[]) => void,
+  onTeam: (needAttention: number | undefined) => void,
 ): Promise<ReactNode> {
   const owner = isActiveOwner(me);
   switch (route.page) {
@@ -96,8 +105,11 @@ async function loadPage(
       return <Acceptance {...await loadAcceptance()} multiTenant={me.multiTenant === true} />;
     case "bootstrap":
       return <BootstrapPage data={await loadBootstrap()} />;
-    case "contributors":
-      return <ContributorsPage {...await loadContributors()} />;
+    case "contributors": {
+      const loaded = await loadContributors();
+      onTeam(loaded.data.available ? needAttention(loaded.data, loaded.waiting).size : undefined);
+      return <ContributorsPage view={route.view} {...loaded} />;
+    }
     case "settings":
       return (
         <SettingsPage
@@ -254,6 +266,9 @@ export function App({
   const address = useRef<string>(undefined);
   const scrolls = useRef(new Map<string, number>());
 
+  /** How many of an owner's team need to store credentials, for its tab; none without a team. */
+  const [team, setTeam] = useState<number | undefined>(0);
+
   const onByoAlerts = useCallback((alerts: ByoAlert[]) => {
     setMe((now) => (now === undefined ? undefined : { ...now, byoAlerts: alerts }));
   }, []);
@@ -262,6 +277,7 @@ export function App({
   const showSignIn = useCallback((load: number, error: string | undefined, from: string) => {
     signedIn.current = false;
     setMe(undefined);
+    setTeam(0);
     setShown({
       load,
       route: { page: "signed-out", error },
@@ -282,7 +298,7 @@ export function App({
         window.history.replaceState(null, "", legacyPath);
       }
       const activeLocation = legacyPath ?? readLocation();
-      const route = parseRoute(activeLocation, activeExtensions);
+      let route = parseRoute(activeLocation, activeExtensions);
       const moved = address.current !== activeLocation;
       if (moved && address.current !== undefined) {
         scrolls.current.set(address.current, window.scrollY);
@@ -326,7 +342,14 @@ export function App({
           outline();
         }
         setMe(user);
-        const content = await loadPage(route, user, activeExtensions, onByoAlerts);
+        // Anyone else sees their own credentials at the team's address.
+        if (route.page === "contributors" && !isActiveOwner(user)) route = { page: "contributors" };
+        const content = await loadPage(route, user, activeExtensions, onByoAlerts, (count) => {
+          if (!current()) return;
+          setTeam(count);
+          // Not set up, so there's no team to name the page after.
+          if (count === undefined) route = { page: "contributors" };
+        });
         if (!current()) return;
         if (route.page === "settings") settingsLoad.current = load;
         setShown({ load, page: { content }, route, scroll });
@@ -374,6 +397,7 @@ export function App({
         }
         // The last organization's page goes at once.
         scrolls.current.clear();
+        setTeam(0);
         // Its repository and pull request aren't the next one's; the other filters are.
         const here = new URL(window.location.href);
         if (here.searchParams.has("repo") || here.searchParams.has("pr")) {
@@ -517,6 +541,7 @@ export function App({
             key={me.activeTenantId ?? ""}
             menu={groups}
             sections={settingsPlaces(me)}
+            parts={contributorPlaces(me, team !== undefined)}
             route={route}
             open={goToOpen}
             onOpenChange={setGoToOpen}
@@ -551,7 +576,7 @@ export function App({
       {route === undefined || me === undefined ? undefined : (
         <>
           <Breadcrumbs route={route} />
-          <PageTabs route={route} />
+          <PageTabs route={route} team={isActiveOwner(me) ? team : undefined} />
         </>
       )}
       {shown.notice === undefined ? undefined : <p role="status">{shown.notice}</p>}

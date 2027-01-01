@@ -5,6 +5,7 @@ import { visibleExtensionNavItems, type DashboardExtension } from "../extensions
 import {
   legacyHashToPath,
   routePath,
+  routeTitle,
   safeRootPath,
   SETTINGS_SECTIONS,
   settingsTitle,
@@ -110,6 +111,20 @@ export function navGroups(
     }),
   );
   return added.length === 0 ? groups : [...groups, { label: "More", items: added }];
+}
+
+/** The parts of Contributors that Go to offers by name: an owner's has two, unless not set up. */
+export function contributorPlaces(me: Me, team = true): Place[] {
+  const routes: Route[] = [
+    { page: "contributors" },
+    ...(team && isActiveOwner(me) ? [{ page: "contributors", view: "team" } as const] : []),
+  ];
+  return routes.map((route) => ({
+    key: `place:${routePath(route)}`,
+    label: routeTitle(route) ?? "",
+    href: routePath(route),
+    icon: "contributors",
+  }));
 }
 
 /**

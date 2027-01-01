@@ -200,6 +200,7 @@ export function Runs({
         rows={runs}
         limit={onePr ? DASHBOARD_LIST_LIMITS.prRuns : DASHBOARD_LIST_LIMITS.runs}
         kept="latest"
+        byRepo
         repo={repo}
         filters={FILTERS}
         columns={COLUMNS}
