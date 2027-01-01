@@ -2705,6 +2705,11 @@ pre.body {
   margin: 0;
 }
 
+.repo-facts .against {
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+}
+
 .latest-runs {
   margin: 0;
   padding: 0;

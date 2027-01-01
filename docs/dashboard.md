@@ -25,7 +25,7 @@ The menu on the left groups the pages:
 
 The button beside the logo collapses the menu to icons, and this browser remembers it. On a narrow screen the menu opens from the button in the top bar. If you're in several organizations, switch between them at the top of the menu. The page stays, with its filters except the repository and pull request. Your account, at the bottom, has the theme (the system's, light or dark) and **Sign out**.
 
-Above a page's title is where it is, with links to the pages above it. A repository's or a pull request's findings and runs are tabs of one another, as are Learnings and Learn from history. While a page loads, its outline shows. If it can't load, it says why, and **Try again** loads it again.
+Above a page's title is where it is, with links to the pages above it. A repository's summary, findings and runs are tabs of one another, and so are a pull request's findings and runs, and Learnings and Learn from history. While a page loads, its outline shows. If it can't load, it says why, and **Try again** loads it again.
 
 ## What it shows
 
@@ -45,6 +45,8 @@ Above a page's title is where it is, with links to the pages above it. A reposit
 Findings, runs and repositories can be filtered to one repository.
 
 **Findings** and **Runs** are tables you can sort by the headings with arrows. Blocking findings and the latest runs come first. Findings can be filtered by severity and state, and searched by title and path; runs can be filtered by outcome and kind. The page says how many match, and **Clear filters** takes every filter off at once. The address holds the filters, the search and the sorting, so a link to the page shows the same list to anyone who can see those repositories. A pull request's own pages have the same filters, without the sorting. Point at a date for the exact time. On a narrow screen each row is a card, and one control above them sorts.
+
+A repository's own page opens from its name in **Repositories**, or from the **Summary** tab beside its findings and runs. It shows its open and blocking findings, its last run and its estimated spend this month, then its pull requests with open findings or unfinished reviews, blocking first, and its latest five runs. A review is unfinished when the pull request's latest run is queued or running, failed, or was turned away with a review still owed, such as waiting for CI. The dashboard doesn't know which pull requests are merged, so merged ones can still be listed.
 
 A list has a limit: the 500 most severe open findings or the latest 100 runs, and 200 findings or 50 runs for one pull request. Sorting, filters and search cover only what was loaded, and a list at its limit says so above it. Choosing a repository loads that repository's own 500 or 100. An answer you give to a finding changes the filters and the count the next time the page loads.
 

@@ -71,6 +71,8 @@ describe("routes", () => {
     expect(parseRoute("/")).toEqual({ page: "overview" });
     expect(parseRoute("#/")).toEqual({ page: "overview" });
     expect(parseRoute("/repos")).toEqual({ page: "repos" });
+    expect(parseRoute("/repos?repo=acme/api&pr=7")).toEqual({ page: "repos", repo: "acme/api" });
+    expect(parseRoute("/repos?repo=nope")).toEqual({ page: "repos" });
     expect(parseRoute("/whatever")).toEqual({ page: "repos" });
     expect(legacyHashToPath("#/welcome?x=1")).toBe("/welcome?x=1");
     expect(legacyHashToPath("#settings-byo")).toBeUndefined();
@@ -130,6 +132,7 @@ describe("routes", () => {
     expect(routePath({ page: "overview" })).toBe("/");
     expect(routePath({ page: "welcome" })).toBe("/welcome");
     expect(routePath({ page: "repos" })).toBe("/repos");
+    expect(routePath({ page: "repos", repo: "acme/api" })).toBe("/repos?repo=acme%2Fapi");
   });
 
   it("reads one pull request's findings, only with a repository and a plain number", () => {

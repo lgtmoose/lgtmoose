@@ -141,6 +141,17 @@ function PullRequests({ repo, pulls }: { repo: string; pulls: readonly PullReque
   );
 }
 
+/** The repository's estimated spend this month, against its cap. */
+function Spent({ repo, spend }: { repo: string; spend: Spend | undefined }): ReactNode {
+  if (spend === undefined) return "Couldn't load";
+  const spent = spend.repos.find((entry) => entry.repo.toLowerCase() === repo.toLowerCase());
+  return spent === undefined ? (
+    "Nothing yet"
+  ) : (
+    <Against usd={spent.usd} cap={spend.caps.perRepoMonthlyUsd} />
+  );
+}
+
 /** One repository: what's open, what needs someone, and what ran last. */
 export function Repository({
   repo,
@@ -153,7 +164,6 @@ export function Repository({
   const allFindings = findings.length < DASHBOARD_LIST_LIMITS.findings;
   const allRuns = runs.length < DASHBOARD_LIST_LIMITS.runs;
   const atLeast = (value: number) => `${count(value)}${allFindings ? "" : "+"}`;
-  const spent = spend?.repos.find((entry) => entry.repo.toLowerCase() === repo.toLowerCase());
   const facts: [string, ReactNode][] = [
     ["Open findings", atLeast(findings.length)],
     // The most severe come first, so only a list that's all blocking can miss some.
@@ -164,14 +174,7 @@ export function Repository({
         : count(findings.filter(isBlocking).length),
     ],
     ["Last run", <Ago iso={runs[0]?.createdAt} />],
-    [
-      "Spent this month",
-      spend === undefined ? (
-        "Couldn't load"
-      ) : (
-        <Against usd={spent?.usd ?? 0} cap={spend.caps.perRepoMonthlyUsd} />
-      ),
-    ],
+    ["Spent this month", <Spent repo={repo} spend={spend} />],
   ];
   return (
     <>
@@ -186,7 +189,12 @@ export function Repository({
       </dl>
       <Section
         title="Pull requests with open findings or unfinished reviews"
-        description="Merged ones can still be listed: GitHub knows which those are, and this page doesn't."
+        {...(pulls.length === 0
+          ? {}
+          : {
+              description:
+                "This page can't tell which are merged, so merged ones can still be listed.",
+            })}
       >
         {pulls.length === 0 ? (
           <p className="muted">None.</p>
