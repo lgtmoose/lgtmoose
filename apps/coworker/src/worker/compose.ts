@@ -120,6 +120,7 @@ import {
   type TurnDeps,
   type TurnLeases,
   type TurnResult,
+  stopsRoutine,
   unansweredNotice,
 } from "../turn/index.js";
 import { createSpendAlert } from "./alerts.js";
@@ -876,7 +877,7 @@ async function tellOnce(call: SlackCall, job: TurnJob, text: string): Promise<vo
  * Pauses a routine whose run refused its creator, as an asker or as a guest or an account not in
  * the workspace (NIC-2168), or its channel, as shared with another workspace (NIC-2348), so it
  * doesn't post the refusal at every due time (NIC-1962). An admin turns the coworker on or allows it
- * in a channel, so a refusal for that pauses nothing. The refusal is already in the run's thread; an admin sees the reason
+ * in a channel, so a refusal for that pauses nothing. The refusal, in the run's thread, says that the routine stopped (`stopsRoutine`); an admin sees the reason
  * in `/coworker routine list`. A pause that fails is logged. Any other job or result is left alone.
  */
 export async function pauseRefusedRoutine(
@@ -884,14 +885,9 @@ export async function pauseRefusedRoutine(
   result: TurnResult,
   store: Pick<RoutineStore, "pause">,
 ): Promise<void> {
-  if (job.kind !== "routine") return;
-  const refused = result.kind === "refused-admission" ? result.reason : undefined;
-  let reason: string;
-  if (result.kind === "refused-asker" || refused === "guest" || refused === "other-workspace") {
-    reason = CREATOR_REFUSED_REASON;
-  } else if (refused === "shared-channel") {
-    reason = CHANNEL_SHARED_REASON;
-  } else return;
+  if (job.kind !== "routine" || !stopsRoutine(result)) return;
+  const shared = result.kind === "refused-admission" && result.reason === "shared-channel";
+  const reason = shared ? CHANNEL_SHARED_REASON : CREATOR_REFUSED_REASON;
   try {
     await store.pause(Number(job.routineId), reason);
   } catch (error) {
