@@ -21,8 +21,11 @@ export const MAX_WAKES = TURN_QUEUE_OPTIONS.maxRunningPerWorkspace + 2;
 /** How long Slack counts as reachable after it answered. */
 export const REACHABLE_MS = 60_000;
 
+/** How old Slack's last answer may be for a check not to ask again, so what it lets start has time. */
+export const ASK_AGAIN_MS = 20_000;
+
 export interface Reachable {
-  /** Whether Slack answers: asked now, unless it answered lately. */
+  /** Whether Slack answers: asked now, unless it answered within `ASK_AGAIN_MS`. */
   check(): Promise<boolean>;
   /** Whether Slack answered within the last `REACHABLE_MS`, by the wall clock. */
   answeredLately(): boolean;
@@ -46,14 +49,14 @@ export function createReachable(ask: () => Promise<boolean>): Reachable {
     isDown = !isUp;
     return isUp;
   };
-  const answeredLately = () => {
+  const answeredWithin = (ms: number) => {
     const age = Date.now() - answeredAt;
-    return age >= 0 && age < REACHABLE_MS;
+    return age >= 0 && age < ms;
   };
   return {
-    answeredLately,
+    answeredLately: () => answeredWithin(REACHABLE_MS),
     async check() {
-      if (answeredLately()) return true;
+      if (answeredWithin(ASK_AGAIN_MS)) return true;
       asking ??= askOnce().finally(() => (asking = undefined));
       return asking;
     },

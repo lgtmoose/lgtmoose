@@ -131,7 +131,13 @@ export async function startWorkerService(
           stopping: () => stopping || !reachable.answeredLately(),
         },
       );
-      return wakeWorker(deps);
+      return wakeWorker({
+        ...deps,
+        // The turns before them may have taken long. The poll looks again for writes that wait.
+        actions: async () => {
+          if (await reachable.check()) await deps.actions?.();
+        },
+      });
     },
   });
   const listening = listenForWakes(async () => {

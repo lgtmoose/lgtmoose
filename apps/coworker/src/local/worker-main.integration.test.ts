@@ -11,7 +11,7 @@ import { createRoutineStore } from "../routines/index.js";
 import type * as Turn from "../turn/index.js";
 import { wakeWorker } from "../turn/index.js";
 import { listenForWakes, notifyWake } from "./wake.js";
-import { MINUTE_MS, REACHABLE_MS } from "./worker-loop.js";
+import { ASK_AGAIN_MS, MINUTE_MS, REACHABLE_MS } from "./worker-loop.js";
 import { startWorkerService, type WorkerService } from "./worker-main.js";
 
 // The service's real wake-ups, counted.
@@ -151,6 +151,14 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + REACHABLE_MS);
     expect(deps?.remainingMs()).toBe(0);
     clock.mockRestore();
+    // Nor does one claim approved writes while Slack can't be reached.
+    request.mockImplementation(async () => Promise.reject(new TypeError("fetch failed")));
+    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + ASK_AGAIN_MS);
+    const queries = vi.spyOn(pg.Pool.prototype, "query");
+    await deps?.actions?.();
+    expect(queries).not.toHaveBeenCalled();
+    queries.mockRestore();
+    later.mockRestore();
 
     await service.stop();
     service = undefined;

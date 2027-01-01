@@ -5,6 +5,7 @@ import type { WakeResult } from "../turn/index.js";
 import { TURN_QUEUE_OPTIONS } from "../worker/index.js";
 import { listenForWakes, WAKE_CHANNEL, type ListenClient } from "./wake.js";
 import {
+  ASK_AGAIN_MS,
   createReachable,
   DAY_MS,
   MAX_WAKES,
@@ -37,7 +38,7 @@ function controlledWake() {
 }
 
 describe("whether Slack can be reached (NIC-2698)", () => {
-  it("asks once for all who wait, again after a minute by the wall clock, and each time it is down", async () => {
+  it("asks once for all who wait, again after a while by the wall clock, and each time it is down", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     let isUp = false;
     const ask = vi.fn(async () => isUp);
@@ -53,9 +54,11 @@ describe("whether Slack can be reached (NIC-2698)", () => {
     // The computer slept: no timer ran, but the clock moved on.
     expect(reachable.answeredLately()).toBe(true);
     isUp = false;
-    vi.setSystemTime(Date.now() + REACHABLE_MS);
-    expect(reachable.answeredLately()).toBe(false);
+    vi.setSystemTime(Date.now() + ASK_AGAIN_MS);
+    expect(reachable.answeredLately()).toBe(true);
     expect(await reachable.check()).toBe(false);
+    vi.setSystemTime(Date.now() + REACHABLE_MS - ASK_AGAIN_MS);
+    expect(reachable.answeredLately()).toBe(false);
     expect(log.mock.calls.flat()).toEqual([
       "coworker: Slack can't be reached; work waits",
       "coworker: Slack answers again",
