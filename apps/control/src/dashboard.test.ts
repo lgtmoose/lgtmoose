@@ -1,3 +1,4 @@
+import { MAX_RETURN_LENGTH } from "@lgtmoose/config/browser";
 import { budgetsSchema } from "@lgtmoose/config";
 import { memoryLearningStore } from "@lgtmoose/learnings";
 import { describe, expect, it } from "vitest";
@@ -15,7 +16,6 @@ import {
   verify,
   type DashboardRequest,
 } from "./dashboard-http.js";
-import { MAX_RETURN_LENGTH } from "./dashboard-pages.js";
 import type { DashboardSession, DashboardStore } from "./dashboard-store.js";
 
 const ORIGIN = "https://d123.cloudfront.net";

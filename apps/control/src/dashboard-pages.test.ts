@@ -1,10 +1,6 @@
+import { MAX_RETURN_LENGTH } from "@lgtmoose/config/browser";
 import { describe, expect, it } from "vitest";
-import {
-  DASHBOARD_PAGES,
-  dashboardPage,
-  MAX_RETURN_LENGTH,
-  signInReturn,
-} from "./dashboard-pages.js";
+import { DASHBOARD_PAGES, dashboardPage, signInReturn } from "./dashboard-pages.js";
 
 describe("signInReturn (NIC-2716)", () => {
   it("returns to each of the dashboard's pages but the sign-in page", () => {

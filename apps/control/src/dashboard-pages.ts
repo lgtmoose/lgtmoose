@@ -1,3 +1,5 @@
+import { MAX_RETURN_LENGTH } from "@lgtmoose/config/browser";
+
 /**
  * The dashboard's own pages, by path, besides the overview at `/`. Docker compose's server and the
  * CloudFront function (`SpaPathRewrite` in infra/cdk) serve index.html for each. A page that an
@@ -22,9 +24,6 @@ export function dashboardPage(pathname: string): string | undefined {
   const path = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
   return DASHBOARD_PAGES.has(path) ? path : undefined;
 }
-
-/** The longest address kept: the sign-in cookie holds it, and browsers drop one over 4 KB. */
-export const MAX_RETURN_LENGTH = 2000;
 
 /**
  * Where sign-in returns to (NIC-2716): the address asked for, when it's one of `DASHBOARD_PAGES`,

@@ -1,3 +1,5 @@
+import { MAX_RETURN_LENGTH } from "@lgtmoose/config/browser";
+
 /** Pure helpers for the dashboard pages: routes, labels and numbers. No DOM. */
 
 export type Route =
@@ -77,11 +79,12 @@ export function legacyHashToPath(hash: string): string | undefined {
 /**
  * The link that signs in and returns to the address asked for, filters included. The API decides:
  * it returns only to the dashboard's own pages, and to the overview for anything else
- * (`signInReturn` in apps/control).
+ * (`signInReturn` in apps/control). It wouldn't return to an address over `MAX_RETURN_LENGTH`, and
+ * a link that long can be refused, so then the link has none.
  */
 export function signInHref(location: string): string {
   const { page } = parseRoute(location);
-  return page === "overview" || page === "signed-out"
+  return page === "overview" || page === "signed-out" || location.length > MAX_RETURN_LENGTH
     ? "/api/auth/login"
     : `/api/auth/login?next=${encodeURIComponent(location)}`;
 }
