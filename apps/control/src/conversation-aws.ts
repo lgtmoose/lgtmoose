@@ -49,6 +49,7 @@ import type {
 import { collaboratorPermission, collaboratorPermissionOrThrow, orgRole } from "./github-access.js";
 import { declineListCache } from "./author-decline.js";
 import { mergeBaseOf } from "./merge-base.js";
+import { recordFirst } from "./pull-record.js";
 import { decisionStaleAt } from "./decision-stale.js";
 import { reviewedBaseAt } from "./reviewed-base.js";
 import { skippedUnreadAt } from "./skipped-unread.js";
@@ -360,6 +361,23 @@ export function drizzleConversationStore(
       });
     },
     reviewedHead: (repo, number, headSha) => dispatch.reviewed(repo, number, headSha),
+    async lastReviewedHead(repo, number) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ headSha: pullRequests.lastReviewedSha })
+          .from(pullRequests)
+          .where(
+            and(
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = ${lower(repo)}`,
+              eq(pullRequests.number, number),
+            ),
+          )
+          .orderBy(...recordFirst)
+          .limit(1);
+        return row?.headSha ?? undefined;
+      });
+    },
     async pullsAtHead(repo, sha) {
       return withTenant(db, tenantId, async (tx) => {
         const rows = await tx

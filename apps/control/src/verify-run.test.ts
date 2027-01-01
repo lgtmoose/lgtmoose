@@ -173,6 +173,7 @@ function fake(options: Options = {}) {
       verifyFindings: async () => [],
       setPaused: async () => undefined,
       reviewedHead: async () => false,
+      lastReviewedHead: async () => undefined,
       findingByComment: async () => undefined,
       findingsAt: async () => [],
       decline: async () => false,

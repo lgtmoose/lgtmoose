@@ -73,6 +73,8 @@ function fakeDeps(
     open?: boolean;
     findings?: Map<number, StoredFinding>;
     reviewed?: boolean;
+    /** The PR's last reviewed head; the head itself when it's `reviewed`, left out. */
+    lastReviewed?: string;
     /** What `pendingFixClaims` answers; left out, the store has no such method. */
     pendingFixClaims?: boolean;
     /** What `decisionStale` answers; left out, the store has no such method. */
@@ -220,6 +222,8 @@ function fakeDeps(
         paused.set(`${repo}#${number}`, by);
       },
       reviewedHead: async () => options.reviewed ?? false,
+      lastReviewedHead: async () =>
+        options.lastReviewed ?? (options.reviewed === true ? HEAD : undefined),
       ...(options.bases === undefined
         ? {}
         : {
@@ -2608,6 +2612,53 @@ describe("override (NIC-1241)", () => {
     expect(f.replies[0]?.body).toContain(
       "If a review already under way posts without it, `@lgtmoose review` decides again with it.",
     );
+  });
+
+  describe("after a force-push back to an older reviewed commit (NIC-2199)", () => {
+    const at = async (body: string, options: { reviewed: boolean }) => {
+      const store = memoryNamedCheckStore();
+      // The last decision was at a later commit.
+      await store.recordDecision("acme/shop", 12, [decided("fail", false, "e".repeat(40))]);
+      const f = fakeDeps(from("maintainer", body), {
+        permissions: { maintainer: "write" },
+        checks,
+        pendingFixClaims: false,
+        reviewed: options.reviewed,
+        lastReviewed: "e".repeat(40),
+      });
+      f.deps.namedChecks = store;
+      const result = await handleConversation(f.deps, job());
+      return { f, result, overrides: await store.overrides("acme/shop", 12) };
+    };
+
+    it("turns an override away, records nothing and starts nothing", async () => {
+      const { f, result, overrides } = await at("@lgtmoose override migration-rollback", {
+        reviewed: true,
+      });
+      expect(result).toMatchObject({ ok: false, replied: true });
+      expect(f.queued).toEqual([]);
+      expect(overrides).toEqual([]);
+      const reply = f.replies[0]?.body ?? "";
+      expect(reply).toContain("Not overridden");
+      expect(reply).toContain("isn't the last commit reviewed");
+      expect(reply).toContain("`@lgtmoose review`");
+    });
+
+    it("queues the `review` the reply asks for, as a review someone asked for", async () => {
+      const { f } = await at("@lgtmoose review", { reviewed: true });
+      expect(f.queued).toEqual([expect.objectContaining({ requested: "review" })]);
+      expect(f.queued[0]).not.toHaveProperty("overrideDecision");
+    });
+
+    it("records an override on a commit that was never reviewed, for its review", async () => {
+      const { f, result, overrides } = await at("@lgtmoose override migration-rollback", {
+        reviewed: false,
+      });
+      expect(result).toMatchObject({ ok: true });
+      expect(overrides).toMatchObject([{ name: "migration-rollback" }]);
+      expect(f.queued).toEqual([]);
+      expect(f.replies[0]?.body).toContain("next decision");
+    });
   });
 
   it("refuses an override on a closed pull request, and records nothing", async () => {
