@@ -905,6 +905,30 @@ describe("prepareVerifyRun: an automatic run is checked again (NIC-1987)", () =>
 
   it.each([
     [
+      "it was closed",
+      {
+        ...QUALIFIES,
+        reader: { pull: async () => ({ ...(await QUALIFIES.reader.pull()), state: "closed" }) },
+      },
+      "closed",
+    ],
+    [
+      "it became a draft",
+      {
+        ...QUALIFIES,
+        reader: { pull: async () => ({ ...(await QUALIFIES.reader.pull()), draft: true }) },
+      },
+      "draft",
+    ],
+    [
+      "its author is a bot",
+      {
+        ...QUALIFIES,
+        reader: { pull: async () => ({ ...(await QUALIFIES.reader.pull()), authorType: "bot" }) },
+      },
+      "author_not_a_person",
+    ],
+    [
       "its head moved",
       {
         ...QUALIFIES,

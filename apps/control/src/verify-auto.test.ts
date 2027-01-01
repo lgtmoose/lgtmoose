@@ -134,7 +134,7 @@ verify:
       log: (_message, fields) => logs.push(fields?.reason),
       ...overrides,
     };
-    return { recorded, started, logs, run: () => requestAutomaticRun(given) };
+    return { given, recorded, started, logs, run: () => requestAutomaticRun(given) };
   }
 
   it("records and starts one under the head's own key, in the author's name", async () => {
@@ -149,6 +149,20 @@ verify:
       }),
     ]);
     expect(r.started).toEqual(["run-1"]);
+  });
+
+  it("records the head it checked, though a push lands right after", async () => {
+    const first = await request().given.pull();
+    let reads = 0;
+    const r = request({
+      pull: async () => {
+        reads += 1;
+        return reads === 1 ? first : { ...first, headSha: "a".repeat(40) };
+      },
+    });
+    expect(await r.run()).toBe(true);
+    expect(r.recorded.map((run) => run.headSha)).toEqual([HEAD]);
+    expect(reads).toBe(1);
   });
 
   it.each<[string, Partial<AutomaticRunRequest>]>([
