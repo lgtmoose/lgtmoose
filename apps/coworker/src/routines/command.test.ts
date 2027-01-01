@@ -13,7 +13,12 @@ import {
   routineListText,
   WEBHOOKS_UNAVAILABLE_TEXT,
 } from "./command.js";
-import type { NewRoutine, Routine, RoutineStore } from "./store.js";
+import {
+  CHANNEL_SHARED_REASON,
+  type NewRoutine,
+  type Routine,
+  type RoutineStore,
+} from "./store.js";
 import type { RoutineWebhooks } from "./webhook.js";
 
 /** A Monday morning, UTC. */
@@ -379,7 +384,9 @@ describe("routine commands (NIC-1943)", () => {
       prompt: "&".repeat(2000),
       nextRunAt: now,
       pausedAt: now,
-      pausedReason: "its creator left",
+      pausedReason: CHANNEL_SHARED_REASON,
+      webhook: true,
+      webhookReadsBody: true,
     };
     const routines = Array.from({ length: 50 }, (_, index) => ({ ...routine, id: 100 + index }));
     const text = routineListText(routines, new Map(), 25);
@@ -387,6 +394,8 @@ describe("routine commands (NIC-1943)", () => {
     for (const { id } of routines) expect(text).toContain(`• ${String(id)} in`);
     expect(text).toContain("add it again in its own channel");
     expect(text).toContain("I cut the prompts of some paused routines");
+    // A cut never leaves part of `&amp;`.
+    expect(text).toContain(`"${"&amp;".repeat(16)}…"`);
     // The first is whole, so there is always one to deal with.
     expect(text).toContain(`"${"&amp;".repeat(2000)}"`);
     expect(routineListText([routine], new Map(), 25)).not.toContain("I cut the prompts");

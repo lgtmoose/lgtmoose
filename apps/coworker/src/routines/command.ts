@@ -237,14 +237,15 @@ export function routineListText(
   capUsd: number,
 ): string {
   const line = (routine: Routine, whole: boolean): string => {
+    const full = escapeSlack(routine.prompt);
     const prompt =
-      !whole && routine.prompt.length > LIST_PROMPT_CHARS
-        ? // Without the first half of an emoji the cut splits, which isn't valid text (NIC-2518).
-          `${routine.prompt.slice(0, LIST_PROMPT_CHARS).replace(/[\uD800-\uDBFF]$/, "")}…`
-        : routine.prompt;
+      !whole && full.length > LIST_PROMPT_CHARS
+        ? // Without the part of an emoji or of `&amp;` that the cut splits (NIC-2518).
+          `${full.slice(0, LIST_PROMPT_CHARS).replace(/(?:[\uD800-\uDBFF]|&[a-z]*)$/, "")}…`
+        : full;
     const cost = spent.get(routine.id) ?? 0;
     const state = routineState(routine, cost >= capUsd);
-    return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}${webhookState(routine)}; ${dollars(cost)} of ${dollars(capUsd)} spent this month. "${escapeSlack(prompt)}"`;
+    return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}${webhookState(routine)}; ${dollars(cost)} of ${dollars(capUsd)} spent this month. "${prompt}"`;
   };
   const lines = routines.map((routine) => line(routine, false));
   const notes = [SKIPPED_TEXT];
