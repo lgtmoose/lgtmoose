@@ -177,6 +177,28 @@ describe("DashboardStack", () => {
     expect(JSON.stringify(site?.DependsOn)).toContain("SiteFontsDeployment");
   });
 
+  // `fromStack` refuses a template with a dependency cycle.
+  it.each(["lean", "standard", "cloud"])(
+    "updates the API before it publishes the site, in the %s profile (NIC-2725)",
+    (profile) => {
+      const config = parseDeployConfig({
+        profile,
+        allowedOrgs: ["lgtmoose"],
+        providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+      });
+      const { dashboard } = buildApp(config, appWithoutBundling());
+      if (dashboard === undefined) throw new Error("no dashboard stack");
+      const resources = Template.fromStack(dashboard);
+      const idOf = (type: string, start: string) =>
+        Object.keys(resources.findResources(type)).find((id) => id.startsWith(start));
+      const site = idOf("Custom::CDKBucketDeployment", "SiteDeployment") ?? "";
+      const deployments = resources.findResources("Custom::CDKBucketDeployment");
+      expect(deployments[site]?.DependsOn).toContain(
+        idOf("AWS::Lambda::Function", "DashboardApiFunction"),
+      );
+    },
+  );
+
   it("has its own API with no CORS, only GET, POST, PUT and DELETE under /api, throttled", () => {
     template.hasResourceProperties("AWS::ApiGatewayV2::Api", {
       CorsConfiguration: Match.absent(),
