@@ -11,7 +11,7 @@ import { createRoutineStore } from "../routines/index.js";
 import type * as Turn from "../turn/index.js";
 import { wakeWorker } from "../turn/index.js";
 import { listenForWakes, notifyWake } from "./wake.js";
-import { MINUTE_MS } from "./worker-loop.js";
+import { ASK_AGAIN_MS, MINUTE_MS, REACHABLE_MS } from "./worker-loop.js";
 import { startWorkerService, type WorkerService } from "./worker-main.js";
 
 // The service's real wake-ups, counted.
@@ -51,7 +51,11 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
     if (adminUrl !== undefined) await dropTestDatabase(adminUrl, database);
   });
 
-  it("applies the migrations at start, wakes, runs due routines, and stops cleanly", async () => {
+  it("applies the migrations at start, wakes once Slack answers, runs due routines, and stops cleanly", async () => {
+    // The network isn't up yet, as after a power cut (NIC-2698).
+    const request = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => Promise.reject(new TypeError("fetch failed")));
     // The secrets as Docker would mount them, one file each.
     const secrets = await mkdtemp(join(tmpdir(), "coworker-worker-secrets-"));
     await writeFile(
@@ -101,10 +105,20 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
       expect(log).toHaveBeenCalledWith("coworker: pruned old records", expect.anything());
     });
 
-    // It looks for turns queued while it was down, then again at the chat service's notification.
+    const passes = () => intervals.mock.calls.find(([, ms]) => ms === MINUTE_MS)?.[0];
+    passes()?.();
     await vi.waitFor(() => {
-      expect(wakeWorker).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith("coworker: Slack can't be reached; work waits");
     });
+    await notifyWake(pool);
+    await vi.waitFor(() => {
+      expect(request.mock.calls.length).toBeGreaterThan(1);
+    });
+    expect(wakeWorker).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalledWith("coworker: ran the routine scheduler", expect.anything());
+
+    // Any answer will do. It looks for turns queued while it was down, and at each notification.
+    request.mockImplementation(async () => new Response("", { status: 500 }));
     await vi.waitFor(async () => {
       await notifyWake(pool);
       expect(vi.mocked(wakeWorker).mock.calls.length).toBeGreaterThan(1);
@@ -123,8 +137,7 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
       nextRunAt: new Date("2020-01-01T08:00:00.000Z"),
     });
     expect(routine.ok).toBe(true);
-    const [pass] = intervals.mock.calls.find(([, ms]) => ms === MINUTE_MS) ?? [];
-    pass?.();
+    passes()?.();
     await vi.waitFor(() => {
       expect(log).toHaveBeenCalledWith(
         "coworker: ran the routine scheduler",
@@ -132,9 +145,25 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
       );
     });
 
+    // A minute after Slack's last answer, a wake-up under way starts nothing more.
+    const [deps] = vi.mocked(wakeWorker).mock.lastCall ?? [];
+    expect(deps?.remainingMs()).toBeGreaterThan(0);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + REACHABLE_MS);
+    expect(deps?.remainingMs()).toBe(0);
+    clock.mockRestore();
+    // Nor does one claim approved writes while Slack can't be reached.
+    request.mockImplementation(async () => Promise.reject(new TypeError("fetch failed")));
+    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + ASK_AGAIN_MS);
+    const queries = vi.spyOn(pg.Pool.prototype, "query");
+    await deps?.actions?.();
+    expect(queries).not.toHaveBeenCalled();
+    queries.mockRestore();
+    later.mockRestore();
+
     await service.stop();
     service = undefined;
     intervals.mockRestore();
+    request.mockRestore();
     log.mockRestore();
   });
 

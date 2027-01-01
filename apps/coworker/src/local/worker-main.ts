@@ -1,7 +1,7 @@
 import { coworkerSchema, coworkerWarnings } from "@lgtmoose/config";
 import pg from "pg";
 
-import { createSlackCall } from "../chat/slack/index.js";
+import { createSlackCall, SlackApiError } from "../chat/slack/index.js";
 import {
   DATABASE_POOL_MAX,
   databaseTls,
@@ -19,7 +19,7 @@ import { deployedWakeDeps, FINISH_MS, type WorkerRuntime } from "../worker-lambd
 import { DEFAULT_SECRETS_DIR } from "./chat-main.js";
 import { fileSecretReader } from "./secrets.js";
 import { listenForWakes } from "./wake.js";
-import { MAX_WAKES, startSchedules, startWorkerLoop } from "./worker-loop.js";
+import { createReachable, MAX_WAKES, startSchedules, startWorkerLoop } from "./worker-loop.js";
 
 /**
  * How long one wake-up may run, as the worker Lambda's timeout bounds it there: it starts no
@@ -50,7 +50,8 @@ export interface WorkerService {
  * from files as the chat service does (`fileSecretReader`), applies the database migrations, and
  * then runs the turn worker's wake-ups (`deployedWakeDeps`, unchanged) on each Postgres
  * notification on `coworker_wake`, on a poll, and again after a wake-up that asks to come back.
- * The daily prune and the weekly summary run on timers (`startSchedules`).
+ * The daily prune and the weekly summary run on timers (`startSchedules`). Turns, approved writes
+ * and due routines wait while Slack can't be reached (`createReachable`, NIC-2698).
  *
  * Settings and the chat secret are read once, at start, as a Lambda container reads them once:
  * restart the service to take a change. One worker service runs per database; several would each
@@ -108,16 +109,35 @@ export async function startWorkerService(
   };
   // Once stopping, a wake-up finishes the turn or the approved write under way and starts no other.
   let stopping = false;
+  const slack = createSlackCall({ token: settings.slack.botToken, timeoutMs: 10_000 });
+  const reachable = createReachable(() =>
+    slack("auth.test", {}).then(
+      () => true,
+      (error: unknown) =>
+        !(error instanceof SlackApiError && ["network", "timeout"].includes(error.code)),
+    ),
+  );
   const loop = startWorkerLoop({
-    wake: () => {
+    wake: async () => {
+      if (!(await reachable.check())) return "again";
       const deadline = Date.now() + Math.max(WAKE_BUDGET_MS, settings.caps.maxMs + FINISH_MS);
       // A wake-up short of time asks for another here, not on a queue.
       const deps = deployedWakeDeps(
         runtime,
         { sendWake: async () => loop.kick() },
-        { getRemainingTimeInMillis: () => deadline - Date.now(), stopping: () => stopping },
+        {
+          getRemainingTimeInMillis: () => deadline - Date.now(),
+          // After a long turn, a fresh wake-up starts the rest: it asks whether Slack answers first.
+          stopping: () => stopping || !reachable.answeredLately(),
+        },
       );
-      return wakeWorker(deps);
+      return wakeWorker({
+        ...deps,
+        // The turns before them may have taken long. The poll looks again for writes that wait.
+        actions: async () => {
+          if (await reachable.check()) await deps.actions?.();
+        },
+      });
     },
   });
   const listening = listenForWakes(async () => {
@@ -125,19 +145,20 @@ export async function startWorkerService(
     await client.connect();
     return client;
   }, loop.kick);
+  // Due routines (NIC-1961): a run queued here wakes this worker's loop.
+  const runRoutines = createRoutineHandler({
+    ...base,
+    slackCall: (token) => createSlackCall({ token, timeoutMs: 10_000 }),
+    wake: async () => loop.kick(),
+    now: () => new Date(),
+  });
   const schedules = startSchedules({
     prune: createPruneHandler({ ...base, now: () => new Date() }),
     summary: createSummaryHandler({
       ...base,
       slackCall: (token) => createSlackCall({ token, timeoutMs: 10_000 }),
     }),
-    // Due routines (NIC-1961): a run queued here wakes this worker's loop.
-    routines: createRoutineHandler({
-      ...base,
-      slackCall: (token) => createSlackCall({ token, timeoutMs: 10_000 }),
-      wake: async () => loop.kick(),
-      now: () => new Date(),
-    }),
+    routines: async () => ((await reachable.check()) ? runRoutines() : undefined),
   });
   // Turns queued while the worker was down run now.
   loop.kick();

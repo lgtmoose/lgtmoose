@@ -5,9 +5,12 @@ import type { WakeResult } from "../turn/index.js";
 import { TURN_QUEUE_OPTIONS } from "../worker/index.js";
 import { listenForWakes, WAKE_CHANNEL, type ListenClient } from "./wake.js";
 import {
+  ASK_AGAIN_MS,
+  createReachable,
   DAY_MS,
   MAX_WAKES,
   nextWeeklySummary,
+  REACHABLE_MS,
   startSchedules,
   startWorkerLoop,
   type WorkerLoop,
@@ -33,6 +36,36 @@ function controlledWake() {
   );
   return { wake, finish: (result: WakeResult = "done") => finishers.shift()?.(result) };
 }
+
+describe("whether Slack can be reached (NIC-2698)", () => {
+  it("asks once for all who wait, again after a while by the wall clock, and each time it is down", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    let isUp = false;
+    const ask = vi.fn(async () => isUp);
+    const reachable = createReachable(ask);
+    expect(reachable.answeredLately()).toBe(false);
+    expect(await Promise.all([reachable.check(), reachable.check()])).toEqual([false, false]);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(await reachable.check()).toBe(false);
+    isUp = true;
+    expect(await reachable.check()).toBe(true);
+    expect(await reachable.check()).toBe(true);
+    expect(ask).toHaveBeenCalledTimes(3);
+    // The computer slept: no timer ran, but the clock moved on.
+    expect(reachable.answeredLately()).toBe(true);
+    isUp = false;
+    vi.setSystemTime(Date.now() + ASK_AGAIN_MS);
+    expect(reachable.answeredLately()).toBe(true);
+    expect(await reachable.check()).toBe(false);
+    vi.setSystemTime(Date.now() + REACHABLE_MS - ASK_AGAIN_MS);
+    expect(reachable.answeredLately()).toBe(false);
+    expect(log.mock.calls.flat()).toEqual([
+      "coworker: Slack can't be reached; work waits",
+      "coworker: Slack answers again",
+      "coworker: Slack can't be reached; work waits",
+    ]);
+  });
+});
 
 describe("the Compose worker's wake-ups (NIC-1927)", () => {
   let loop: WorkerLoop | undefined;

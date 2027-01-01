@@ -18,6 +18,51 @@ export const AGAIN_MS = 5_000;
  */
 export const MAX_WAKES = TURN_QUEUE_OPTIONS.maxRunningPerWorkspace + 2;
 
+/** How long Slack counts as reachable after it answered. */
+export const REACHABLE_MS = 60_000;
+
+/** How old Slack's last answer may be for a check not to ask again, so what it lets start has time. */
+export const ASK_AGAIN_MS = 20_000;
+
+export interface Reachable {
+  /** Whether Slack answers: asked now, unless it answered within `ASK_AGAIN_MS`. */
+  check(): Promise<boolean>;
+  /** Whether Slack answered within the last `REACHABLE_MS`, by the wall clock. */
+  answeredLately(): boolean;
+}
+
+/**
+ * Whether the host's network is up (NIC-2698): `ask` calls Slack, and is true when Slack gave any
+ * answer. After a power cut, a wake from sleep or an outage, work waits for this: each try of it
+ * would fail, and a turn has three.
+ */
+export function createReachable(ask: () => Promise<boolean>): Reachable {
+  let answeredAt = -Infinity;
+  let asking: Promise<boolean> | undefined;
+  let isDown = false;
+  const askOnce = async () => {
+    const isUp = await ask();
+    if (isUp) answeredAt = Date.now();
+    if (isUp === isDown) {
+      console.log(`coworker: Slack ${isUp ? "answers again" : "can't be reached; work waits"}`);
+    }
+    isDown = !isUp;
+    return isUp;
+  };
+  const answeredWithin = (ms: number) => {
+    const age = Date.now() - answeredAt;
+    return age >= 0 && age < ms;
+  };
+  return {
+    answeredLately: () => answeredWithin(REACHABLE_MS),
+    async check() {
+      if (answeredWithin(ASK_AGAIN_MS)) return true;
+      asking ??= askOnce().finally(() => (asking = undefined));
+      return asking;
+    },
+  };
+}
+
 export interface WorkerLoopOptions {
   /** One wake-up: drains the turn queue and runs the approved writes (`wakeWorker`). */
   wake: () => Promise<WakeResult>;
