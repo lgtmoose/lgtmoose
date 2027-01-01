@@ -4,6 +4,8 @@ import type { DeployConfig } from "@lgtmoose/config";
 export interface Quota {
   name: string;
   value: number | undefined;
+  /** Whether it is AWS's default: the account's own isn't known, and can be lower. */
+  isDefault?: boolean;
 }
 
 /** Lists a service's quotas in one region. Tests swap in a fake. */
@@ -13,10 +15,12 @@ export type QuotaLister = (serviceCode: string) => Promise<Quota[]>;
 export const BEDROCK_SERVICE_CODE = "bedrock";
 
 /**
- * The bedrock-mantle endpoint's per-model quotas, as Bedrock names them: "Bedrock Mantle input
- * tokens per minute for <model>" and the same for output. Each is per model and per region.
+ * The bedrock-mantle endpoint's per-model quotas, as Bedrock names them: "[bedrock-mantle endpoint]
+ * Input tokens per minute for <model>" and the same for output, or "Bedrock Mantle input tokens…"
+ * as AWS wrote it before (NIC-2694). Each is per model and per region.
  */
-const MANTLE_QUOTA = /^Bedrock Mantle (input|output) tokens per minute for (.+)$/;
+const MANTLE_QUOTA =
+  /^(?:\[bedrock-mantle endpoint\]|Bedrock Mantle) (input|output) tokens per minute for (.+)$/i;
 
 /** Where to ask for more: Bedrock doesn't take these increases through Service Quotas. */
 export const QUOTA_INCREASE_URL =
@@ -56,14 +60,22 @@ export async function coworkerQuotaNotes(
 
   const key = modelKey(model.id);
   const found: Partial<Record<"input" | "output", number>> = {};
+  const defaults = new Set<"input" | "output">();
   for (const quota of await list(BEDROCK_SERVICE_CODE)) {
     const match = MANTLE_QUOTA.exec(quota.name);
     if (match === null || quota.value === undefined) continue;
     if (modelKey(match[2]!) !== key) continue;
-    found[match[1] as "input" | "output"] = quota.value;
+    const kind = match[1]!.toLowerCase() as "input" | "output";
+    // Should AWS list both names: the account's own value, or else the lower one.
+    const [isDefault, had] = [quota.isDefault === true, found[kind]];
+    const wasDefault = defaults.has(kind);
+    if (had !== undefined && (isDefault === wasDefault ? quota.value >= had : isDefault)) continue;
+    found[kind] = quota.value;
+    if (isDefault) defaults.add(kind);
+    else defaults.delete(kind);
   }
 
-  const where = `Service Quotas in ${config.region} (Amazon Bedrock, search "Bedrock Mantle")`;
+  const where = `Service Quotas in ${config.region} (Amazon Bedrock, search "mantle")`;
   if (found.input === undefined && found.output === undefined) {
     return `Note: couldn't find the coworker's Bedrock Mantle quotas for ${model.id}. Check them in ${where} before people use it.\n`;
   }
@@ -79,13 +91,18 @@ export async function coworkerQuotaNotes(
       `  - output: ${tokens(found.output)} tokens a minute, under one reply of ${tokens(model.maxTokens)}`,
     );
   }
+  const caveat =
+    defaults.size === 0
+      ? ""
+      : ` AWS gave only its default for the ${[...defaults].join(" and ")} quota, and a new account's own can be lower: check it in ${where}.`;
   const values = `input ${tokens(found.input)}, output ${tokens(found.output)} tokens a minute`;
   if (problems.length === 0) {
-    return `The coworker's Bedrock Mantle quotas for ${model.id}: ${values}.\n`;
+    return `The coworker's Bedrock Mantle quotas for ${model.id}: ${values}.${caveat}\n`;
   }
   return [
     `Warning: the coworker's Bedrock Mantle quotas for ${model.id} are too low; its turns will be throttled:`,
     ...problems,
+    ...(caveat === "" ? [] : [` ${caveat}`]),
     `  Ask AWS Support for an increase (${QUOTA_INCREASE_URL}): Amazon Bedrock, endpoint bedrock-mantle, ${config.region}, ${model.id}.`,
     "Deploying anyway.",
     "",

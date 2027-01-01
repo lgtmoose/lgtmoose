@@ -35,9 +35,9 @@ describe("serviceQuotaLister", () => {
       ],
     );
     expect(await serviceQuotaLister(client)("bedrock")).toEqual([
-      { name: "a", value: 1 },
-      { name: "b", value: 2 },
-      { name: "c", value: 4 },
+      { name: "a", value: 1, isDefault: true },
+      { name: "b", value: 2, isDefault: false },
+      { name: "c", value: 4, isDefault: false },
     ]);
     expect(asked).toEqual([
       {
@@ -62,8 +62,8 @@ describe("serviceQuotaLister", () => {
       [{ Quotas: [{ QuotaName: "raised", Value: 50 }] }],
     );
     expect(await serviceQuotaLister(client)("bedrock")).toEqual([
-      { name: "raised", value: 50 },
-      { name: "untouched", value: 5 },
+      { name: "raised", value: 50, isDefault: false },
+      { name: "untouched", value: 5, isDefault: true },
     ]);
   });
 });

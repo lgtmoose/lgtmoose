@@ -60,6 +60,24 @@ describe("coworkerQuotaNotes", () => {
     expect(asked).toEqual([]);
   });
 
+  it("reads the quotas as AWS's quota list names them now (NIC-2694)", async () => {
+    const { list } = lister([
+      {
+        name: "[bedrock-mantle endpoint] Input tokens per minute for Claude Sonnet 4.5",
+        value: 4000,
+      },
+      {
+        name: "[bedrock-mantle endpoint] Output tokens per minute for Claude Sonnet 4.5",
+        value: 40_000,
+      },
+      { name: name("input", "Claude Sonnet 4.5"), value: 200_000 },
+    ]);
+    const notes = await coworkerQuotaNotes(bedrock, list);
+    expect(notes).toContain("are too low");
+    expect(notes).toContain("input: 4,000 tokens a minute");
+    expect(notes).not.toContain("- output");
+  });
+
   it("gives both values when they're enough, reading Amazon Bedrock's quotas", async () => {
     const { list, asked } = lister([
       { name: name("input", "Anthropic Claude Sonnet 4.5"), value: 200_000 },
@@ -71,6 +89,36 @@ describe("coworkerQuotaNotes", () => {
       "The coworker's Bedrock Mantle quotas for anthropic.claude-sonnet-4-5: input 200,000, output 40,000 tokens a minute.\n",
     );
     expect(asked).toEqual(["bedrock"]);
+  });
+
+  it("says which values are only AWS's defaults, and prefers the account's own (NIC-2697)", async () => {
+    const { list } = lister([
+      { name: name("input", "Claude Sonnet 4.5"), value: 10_000, isDefault: true },
+      { name: name("output", "Claude Sonnet 4.5"), value: 40_000, isDefault: true },
+      {
+        name: "[bedrock-mantle endpoint] Input tokens per minute for Claude Sonnet 4.5",
+        value: 200_000,
+        isDefault: false,
+      },
+    ]);
+    expect(await coworkerQuotaNotes(bedrock, list)).toBe(
+      "The coworker's Bedrock Mantle quotas for anthropic.claude-sonnet-4-5: input 200,000, output 40,000 tokens a minute. AWS gave only its default for the output quota, and a new account's own can be lower: check it in Service Quotas in us-east-1 (Amazon Bedrock, search \"mantle\").\n",
+    );
+  });
+
+  it("says so in a warning too, whichever quota is low", async () => {
+    const quotas = [
+      { name: name("input", "Claude Sonnet 4.5"), value: 4000 },
+      { name: name("output", "Claude Sonnet 4.5"), value: 40_000 },
+    ];
+    for (const at of [0, 1]) {
+      const { list } = lister(quotas.map((one, i) => ({ ...one, isDefault: i === at })));
+      const note = await coworkerQuotaNotes(bedrock, list);
+      expect(note).toContain("are too low");
+      expect(note).toContain(
+        `\n  AWS gave only its default for the ${at === 0 ? "input" : "output"} quota, and`,
+      );
+    }
   });
 
   it("warns when the input quota allows fewer than two requests, or output can't fit one reply", async () => {
@@ -99,7 +147,7 @@ describe("coworkerQuotaNotes", () => {
   it("says where to look when no quota names the model", async () => {
     const { list } = lister([{ name: name("input", "Claude Opus 4.5"), value: 1 }]);
     expect(await coworkerQuotaNotes(bedrock, list)).toBe(
-      "Note: couldn't find the coworker's Bedrock Mantle quotas for anthropic.claude-sonnet-4-5. Check them in Service Quotas in us-east-1 (Amazon Bedrock, search \"Bedrock Mantle\") before people use it.\n",
+      "Note: couldn't find the coworker's Bedrock Mantle quotas for anthropic.claude-sonnet-4-5. Check them in Service Quotas in us-east-1 (Amazon Bedrock, search \"mantle\") before people use it.\n",
     );
   });
 });
