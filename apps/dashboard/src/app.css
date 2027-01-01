@@ -761,7 +761,7 @@ main:focus {
 }
 
 @media (min-width: 861px) {
-  .go-to-icon {
+  .sidebar .go-to-icon {
     display: none;
   }
 
@@ -775,9 +775,12 @@ main:focus {
 }
 
 @media (max-width: 860px) {
+  /* At the end of the bar, across from the menu's button. */
   .sidebar .go-to-icon {
-    padding: 13px;
-    margin: 0 -6px 0 auto;
+    position: absolute;
+    top: 5px;
+    right: 6px;
+    padding: 12px;
   }
 
   html:has(.go-to) {

@@ -501,7 +501,6 @@ export function App({
               {signedOut ? <ThemeToggle /> : undefined}
               {me === undefined ? undefined : (
                 <>
-                  <GoToButton compact onOpen={() => setGoToOpen(true)} />
                   <CollapseButton collapsed={collapsed} onToggle={toggleCollapsed} />
                   <Drawer open={menuOpen} onOpenChange={setMenuOpen}>
                     {organizationMenu}
@@ -510,6 +509,7 @@ export function App({
                     </nav>
                     <div className="account">{accountMenu}</div>
                   </Drawer>
+                  <GoToButton compact onOpen={() => setGoToOpen(true)} />
                 </>
               )}
             </>,
