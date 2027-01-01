@@ -496,6 +496,51 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     30_000,
   );
 
+  it.each([
+    ["in a channel that is on", false, false, "Ask me here instead"],
+    ["while it is paused", true, false, "Ask me here instead"],
+    ["where writes are on", false, true, "waiting for your yes or no"],
+  ])(
+    "tells the asker by DM when it can't post in the channel, %s (NIC-2703)",
+    async (_when, paused, writesOn, said) => {
+      await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+      await createChannelPauses(pool).turnOn("C-limited", "U-admin");
+      const queue = createTurnQueue(pool, settings.queue);
+      const asked = { ...job, channelId: "C-limited", threadId: "745.1", messageId: "745.1" };
+      await queue.enqueue(asked, "Ev-limited");
+      const slack = fakeSlack();
+      const call = (async (method: string, args: Record<string, unknown>) => {
+        if (method === "chat.postMessage" && args.channel === "C-limited") {
+          throw new SlackApiError(method, "restricted_action_read_only_channel");
+        }
+        return slack.call(method, args);
+      }) as SlackCall;
+      const allow = writesOn ? [{ tool: "github__create_issue", people: [ASKER] }] : [];
+      const worker = composeWorker(
+        pool,
+        { ...settings, writes: { ...settings.writes, allow } },
+        { slackCall: call, modelClient: fakeModel("Hello Ana") },
+      );
+      const killSwitch = createPauseSwitch(pool);
+      if (paused) await killSwitch.pause("U-admin");
+      try {
+        for (let wake = 1; wake <= 3; wake += 1) {
+          await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+          await pool.query("update coworker_turn_jobs set run_after = now()");
+        }
+      } finally {
+        await killSwitch.resume("U-admin");
+      }
+      const posts = slack.calls.filter(({ method }) => method === "chat.postMessage");
+      expect(posts.map(({ args }) => args.channel)).toEqual(["D-ana"]);
+      const text = JSON.stringify(posts[0]?.args);
+      expect(text).toContain("I couldn't answer your question in <#C-limited>");
+      expect(text).toContain(said);
+      expect(await queue.untold()).toBe(false);
+    },
+    30_000,
+  );
+
   it("says once Slack is back that part of a long answer may be missing, also after a newer question (NIC-2626)", async () => {
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
     await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
