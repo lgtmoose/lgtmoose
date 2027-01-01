@@ -42,8 +42,6 @@ describe("unansweredQuestions (NIC-1982)", () => {
     ["has its question mark in code", { text: "This works now: `a ? b : c`" }],
     ["quotes a question", { text: "&gt; how does it work?\nI wrote that up" }],
     ["is only a word or two", { text: "lunch?" }],
-    ["is only a word and an emoji", { text: "lunch?:pray:" }],
-    ["is only a word and a link", { text: "lunch? <https://example.com/menu>" }],
     ["is only a word or two in Chinese", { text: "午饭？" }],
   ])("skips a message that %s", (_why, extra) => {
     expect(unansweredQuestions([ask(extra)], now)).toEqual([]);
@@ -58,27 +56,40 @@ describe("unansweredQuestions (NIC-1982)", () => {
     expect(unansweredQuestions([ask({ text })], now)).toHaveLength(1);
   });
 
-  it.each([
-    "~Does anyone know the wifi password?~ found it, thanks",
-    "~`npm test` fails for anyone else?~ fixed it",
-    "~<!here> is staging down?~ it's back",
-    "_~Does anyone know the password?~_",
-    "*~Does anyone know the password?~*",
-  ])("skips a question that is struck out (NIC-2680): %s", (text) => {
-    expect(unansweredQuestions([ask({ text })], now)).toEqual([]);
-  });
+  describe("reads a message's rich text (NIC-2680)", () => {
+    const typed = (text: string, style = {}) => ({ type: "text", text, style });
+    const section = (...elements: object[]) => ({ type: "rich_text_section", elements });
+    const question = typed("Does anyone know the wifi password?");
+    const emoji = { type: "emoji", name: "pray" };
+    const picked = (...elements: object[]) =>
+      unansweredQuestions([ask({ blocks: [{ type: "rich_text", elements }] })], now).length === 1;
 
-  it.each([
-    "Can anyone help me with the deploy?:pray:",
-    "Anyone know why deploys fail?:お願いします:",
-    "Does anyone know how to run this?`make deploy`",
-    "~The old key is gone.~ Where is the new key?",
-    "Should this go in ~/.aws/config? I only have ~/.aws/credentials",
-    "Does it go in ~/a? (~/b has none)",
-    "Is the bill really ~$500 a month? I expected ~$50",
-    "It takes ~5 minutes, is that normal? Mine took ~20 minutes",
-  ])("picks a question with an emoji or a tilde (NIC-2680): %s", (text) => {
-    expect(unansweredQuestions([ask({ text })], now)).toHaveLength(1);
+    it.each<[string, boolean, object[]]>([
+      ["a question", true, [section(question)]],
+      ["one with an emoji right after it", true, [section(question, emoji)]],
+      ["one in two styles", true, [section(typed("Does anyone "), typed("know?", { bold: true }))]],
+      [
+        "a struck-out one",
+        false,
+        [section({ ...question, style: { strike: true } }, typed(" ok"))],
+      ],
+      ["one in code", false, [section({ ...question, style: { code: true } })]],
+      [
+        "a quoted one",
+        false,
+        [{ type: "rich_text_quote", elements: [question] }, section(typed("Yes"))],
+      ],
+      ["a code block", false, [{ type: "rich_text_preformatted", elements: [question] }]],
+      ["a word and an emoji", false, [section(typed("lunch?"), emoji)]],
+      ["a list", true, [{ type: "rich_text_list", elements: [section(question), section(emoji)] }]],
+    ])("%s", (_what, expected, elements) => {
+      expect(picked(...elements)).toBe(expected);
+    });
+
+    it("reads the plain text when there is none", () => {
+      const image = ask({ blocks: [{ type: "image" }] });
+      expect(unansweredQuestions([image], now)).toHaveLength(1);
+    });
   });
 
   it("skips a question someone else spoke after within half an hour, as that may answer it", () => {

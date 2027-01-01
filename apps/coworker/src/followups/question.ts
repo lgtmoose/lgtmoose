@@ -12,6 +12,8 @@ export interface ChannelMessage {
   readonly user?: unknown;
   readonly bot_id?: unknown;
   readonly text?: unknown;
+  /** The same text with its styles, emoji and links marked, as Slack keeps what a person typed. */
+  readonly blocks?: unknown;
   readonly reply_count?: unknown;
   readonly reactions?: unknown;
 }
@@ -36,17 +38,11 @@ const WRITTEN_SUBTYPES: readonly unknown[] = [
  */
 const QUESTION_MIN_CHARS = 10;
 const CJK = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/gu;
-/** Slack's API gives an emoji as its name between colons. */
-const EMOJI = /:[^\s:]+:/g;
-/** Text struck out as Slack does it: not two paths such as `~/a`, or two amounts such as `~5`. */
-const STRUCK = /(?<![\p{L}\p{N}~])~(?=[^\s~])[^~\n]*(?<=[^\s~])~(?![\p{L}\p{N}~/$])/gu;
-/** Stands for code, a link or a mention, so the text around it still reads as it did. */
-const LEFT_OUT = "\uFFFC";
 /**
- * A question mark that ends a sentence, or that an emoji follows. Chinese and Japanese put no space after theirs, so the
+ * A question mark that ends a sentence. Chinese and Japanese put no space after theirs, so the
  * full-width one counts whatever follows it (NIC-2519).
  */
-const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~\uFFFC]|:[^\s:]+:|$)/;
+const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|$)/;
 
 /**
  * The unanswered questions in a channel's messages, oldest first (NIC-1982). Plain
@@ -75,8 +71,7 @@ export function unansweredQuestions(
         message.subtype === undefined &&
         !message.reply_count &&
         !(Array.isArray(message.reactions) && message.reactions.length > 0) &&
-        typeof message.text === "string" &&
-        asks(message.text) &&
+        asks(message) &&
         !people.some(
           (other) => other.user !== user && other.at > at && other.at - at <= ANSWER_WINDOW_MS,
         )
@@ -87,14 +82,34 @@ export function unansweredQuestions(
 }
 
 /** Whether a message asks the channel something, outside code, quotes, links and struck-out text. */
-function asks(text: string): boolean {
-  if (/<@|<!subteam/.test(text)) return false;
-  const said = text
-    .replace(/```[\s\S]*?```|`[^`]*`/g, LEFT_OUT)
+function asks({ text, blocks }: ChannelMessage): boolean {
+  if (typeof text !== "string" || /<@|<!subteam/.test(text)) return false;
+  const typed = Array.isArray(blocks)
+    ? (blocks as { type?: unknown }[]).filter(({ type }) => type === "rich_text")
+    : [];
+  const said = (typed.length === 0 ? plainText(text) : typed.map(richText).join("")).trim();
+  const length = said.length + (said.match(CJK)?.length ?? 0);
+  return length >= QUESTION_MIN_CHARS && QUESTION_MARK.test(said);
+}
+
+/** What a part of a message's rich text says, with a space for an emoji or a link (NIC-2680). */
+function richText(part: unknown): string {
+  const { type, text, style, elements } = part as {
+    type?: unknown;
+    text?: unknown;
+    style?: { strike?: unknown; code?: unknown };
+    elements?: unknown;
+  };
+  if (type === "text" && typeof text === "string") return style?.strike || style?.code ? " " : text;
+  const skipped = type === "rich_text_quote" || type === "rich_text_preformatted";
+  if (skipped || !Array.isArray(elements)) return " ";
+  return `${elements.map(richText).join("")}\n`;
+}
+
+/** The same for a message with no rich text, such as one an app posted for a person. */
+function plainText(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```|`[^`]*`/g, " ")
     .replace(/^&gt;.*$/gm, " ")
-    .replace(/<[^>]*>/g, LEFT_OUT)
-    .replace(STRUCK, " ");
-  const words = said.replaceAll(LEFT_OUT, " ").replace(EMOJI, " ").trim();
-  const length = words.length + (words.match(CJK)?.length ?? 0);
-  return length >= QUESTION_MIN_CHARS && QUESTION_MARK.test(said.trim());
+    .replace(/<[^>]*>/g, " ");
 }
