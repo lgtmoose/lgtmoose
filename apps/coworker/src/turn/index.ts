@@ -16,6 +16,7 @@ export {
   RoutineGoneError,
   REST_LOST_LATER_NOTICE,
   REST_LOST_NOTICE,
+  stopsRoutine,
   unansweredNotice,
   unpostedNotice,
   type RunIssuer,
