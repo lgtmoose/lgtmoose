@@ -222,6 +222,31 @@ describe("Go to", () => {
     expect(field()).toBeTruthy();
   });
 
+  it.each([
+    ["Russian", "л", "KeyK", true],
+    ["Greek", "κ", "KeyK", true],
+    ["Dvorak, by its letter", "k", "KeyV", true],
+    ["Dvorak, where K's place types T", "t", "KeyK", false],
+    ["Russian, another key", "м", "KeyV", false],
+  ])("opens with Ctrl+K on another layout: %s", async (_, key, code, opens) => {
+    await start();
+    expect(press(key, { code, ctrlKey: true })).toBe(!opens);
+    expect(screen.queryAllByRole("dialog")).toHaveLength(opens ? 1 : 0);
+  });
+
+  it("opens nothing while the Enter that opened it is still held", async () => {
+    const { button } = await start();
+    fireEvent.click(button);
+    await screen.findByText("11 results.");
+    expect(active()).toBe("Overview");
+    expect(press("Enter", { repeat: true })).toBe(false);
+    expect(field()).toBeTruthy();
+    expect(window.location.pathname).toBe("/repos");
+    press("Enter");
+    await waitFor(closed);
+    expect(window.location.pathname).toBe("/");
+  });
+
   it("leaves the shortcut alone while a menu or another dialog is open", async () => {
     await start();
     fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
@@ -248,6 +273,9 @@ describe("Go to", () => {
     expect(active()).toBe("acme/storefront#418");
     // Enter that ends an input method's word isn't for the list.
     press("Enter", { isComposing: true });
+    expect(field()).toBeTruthy();
+    // As Safari sends it: after the word, and only its key code says so.
+    press("Enter", { keyCode: 229 });
     expect(field()).toBeTruthy();
     press("Enter");
     await waitFor(closed);

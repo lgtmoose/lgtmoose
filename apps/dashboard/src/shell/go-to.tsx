@@ -25,10 +25,14 @@ import type { NavGroup } from "./nav.js";
 /** Whether the shortcut is Cmd+K: on a Mac, Ctrl+K deletes to the end of the line. */
 const onMac = (): boolean => /Mac|iPhone|iPad|iPod/.test(window.navigator.platform);
 
+/** The K key: by its letter, or by its place where the layout types no Latin letters. */
+const isK = ({ key, code }: globalThis.KeyboardEvent): boolean =>
+  key.toLowerCase() === "k" || (code === "KeyK" && key.length === 1 && key > "\u007f");
+
 function isShortcut(event: globalThis.KeyboardEvent): boolean {
   const mac = onMac();
   return (
-    event.key.toLowerCase() === "k" &&
+    isK(event) &&
     event.metaKey === mac &&
     event.ctrlKey !== mac &&
     !event.altKey &&
@@ -143,8 +147,10 @@ function Search({
   }, [active?.key]);
 
   const onKeyDown = (event: KeyboardEvent) => {
-    // Enter and the arrows first choose what an input method offers.
-    if (event.nativeEvent.isComposing || places.length === 0) return;
+    // Enter and the arrows first choose what an input method offers. Safari sends that Enter once
+    // the word has ended, no longer as composing: only its key code, 229, tells it apart.
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (places.length === 0) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const at = active === undefined ? -1 : places.indexOf(active);
@@ -152,6 +158,8 @@ function Search({
       setChosen(places.at(next % places.length)?.key);
     } else if (event.key === "Enter" && active !== undefined) {
       event.preventDefault();
+      // Still held from opening Go to with its button.
+      if (event.repeat) return;
       onDone();
       navigate(active.href);
     }
