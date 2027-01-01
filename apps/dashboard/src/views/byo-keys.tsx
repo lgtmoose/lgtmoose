@@ -294,13 +294,16 @@ function ApiKeyForm({
   );
 }
 
-export const BYO_CARD: CardText = {
+/** What the card says it's for; `state` is undefined when it couldn't be loaded. */
+export const byoCard = (state: ByoCredentialsState | undefined): CardText => ({
   title: "Model keys (BYO)",
   description:
-    "Bring your own Anthropic, OpenAI, or Amazon Bedrock credentials for multi-tenant Cloud reviews.",
+    state === undefined
+      ? "Bring your own Anthropic, OpenAI, or Amazon Bedrock credentials for multi-tenant Cloud reviews."
+      : `Bring your own API keys or cross-account Amazon Bedrock IAM role (plan: ${state.plan}). Keys are encrypted per tenant and never displayed again once saved.`,
   fields:
-    "API keys. Fall back to Cloud pool on auth failure. Tenant ExternalId. IAM Role ARN. AWS Region.",
-};
+    "Anthropic API key. OpenAI API key. Model credentials. Fall back to Cloud pool on auth failure. Tenant ExternalId. IAM Role ARN. AWS Region.",
+});
 
 export function ByoKeysSection({
   initial,
@@ -335,7 +338,7 @@ export function ByoKeysSection({
 
   if (loadError !== undefined && state === undefined) {
     return (
-      <FoundCard {...BYO_CARD}>
+      <FoundCard {...byoCard(state)}>
         <div className="callout callout--danger" role="alert">
           {loadError}
         </div>
@@ -550,10 +553,7 @@ export function ByoKeysSection({
   };
 
   return (
-    <FoundCard
-      {...BYO_CARD}
-      description={`Bring your own API keys or cross-account Amazon Bedrock IAM role (plan: ${state.plan}). Keys are encrypted per tenant and never displayed again once saved.`}
-    >
+    <FoundCard {...byoCard(state)}>
       <FormState
         unsaved={
           roleArn.trim() !== (existingBedrock?.roleArn ?? "") ||

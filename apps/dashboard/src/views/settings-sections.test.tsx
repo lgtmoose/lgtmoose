@@ -431,6 +431,97 @@ describe("the search over the sections", () => {
     expect(document.activeElement).toBe(screen.getByRole("region", { name: "Reviews" }));
   });
 
+  it("counts what it shows, for every word a card says it's for", () => {
+    start();
+    /** What a card says it's for: its heading's own box. */
+    const heads = [...document.querySelectorAll("section[id^=settings-] .card h2")].map((h) => ({
+      card: h.closest(".card")!,
+      words: [...h.parentElement!.children].flatMap(
+        ({ textContent }) => textContent?.toLowerCase().match(/[a-z][a-z-]{3,}/g) ?? [],
+      ),
+    }));
+    expect(heads).toHaveLength(17);
+    const seen = (element: Element) => element.closest("[hidden]") === null;
+    // The organization's cards, the keys and the like: those that aren't a list of settings.
+    const whole = heads.filter(({ card }) => card.querySelector("[data-setting]") === null);
+    expect(whole.length).toBeGreaterThan(7);
+    const words = new Set([...heads.flatMap((head) => head.words), "openai", "anthropic"]);
+    expect([...words]).toEqual(expect.arrayContaining(["encrypted", "unit", "bedrock"]));
+    for (const word of words) {
+      search(word);
+      const settings = [...document.querySelectorAll("[data-setting]")].filter(seen);
+      const prices = settings.filter((one) =>
+        one.getAttribute("data-setting")!.startsWith("budgets.prices."),
+      );
+      const cards = whole.filter(({ card }) => seen(card));
+      const shownNow = settings.length - prices.length + Math.min(prices.length, 1) + cards.length;
+      expect([word, Number.parseInt(count()!, 10) || 0]).toEqual([word, shownNow]);
+      // No section's name over nothing, and no card with nothing in it.
+      for (const [title, inIt] of found())
+        expect(inIt, `${word}: ${String(title)}`).not.toEqual([]);
+      // What a card says finds it.
+      const says = whole.filter((head) => head.words.includes(word)).map(({ card }) => card);
+      expect(says.every(seen), word).toBe(true);
+    }
+  });
+
+  it("drops a refused change's message when its own form saves, not when another does", async () => {
+    let refuse = true;
+    const answer = (): { status?: number; body: unknown } =>
+      refuse ? { status: 400, body: { error: "No." } } : { body: ORG };
+    stubApi({
+      "POST /api/org/settings/spend": answer,
+      "POST /api/org/settings/repositories": answer,
+      "POST /api/org/settings/rule-packs": { status: 400, body: { error: "Packs." } },
+      [`PUT /api/settings/${CAP.key}`]: () =>
+        refuse
+          ? { status: 400, body: { error: "Too small." } }
+          : { body: { value: 7, source: "database" } },
+    });
+    start();
+    const alerts = () =>
+      screen
+        .queryAllByRole("alert")
+        .map((alert) => alert.textContent)
+        .filter((text) => text?.includes("that didn't work"));
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    const cap = () => field(`New value for ${CAP.key}`);
+    // Each is refused once the search hides it.
+    const capSays = "Spend: that didn't work.Too small.";
+    const spend = "Spend: that didn't work.No.";
+    const repos = "Repositories and rules: that didn't work.No.";
+    const packs = "Repositories and rules: that didn't work.Packs.";
+    const says = (...expected: string[]) => waitFor(() => expect(alerts()).toEqual(expected));
+    search("budgets.monthlyUsd");
+    fireEvent.change(cap(), { target: { value: "7" } });
+    fireEvent.submit(cap());
+    search("shadow");
+    await says(capSays);
+    search("overage");
+    press("Save spend caps");
+    search("shadow");
+    await says(capSays, spend);
+    search("repositories scope");
+    press("Save repositories");
+    search("shadow");
+    await says(repos, capSays, spend);
+    search("rule packs");
+    press("Save rule packs");
+    search("shadow");
+    await says(repos, packs, capSays, spend);
+
+    refuse = false;
+    search("budgets.monthlyUsd");
+    fireEvent.submit(cap());
+    await says(repos, packs, spend);
+    search("overage");
+    press("Save spend caps");
+    await says(repos, packs);
+    search("repositories scope");
+    press("Save repositories");
+    await says(packs);
+  });
+
   it("keeps what's typed, and says above the results when a change it hides is refused", async () => {
     let answer: (value: Response) => void = () => undefined;
     vi.stubGlobal(

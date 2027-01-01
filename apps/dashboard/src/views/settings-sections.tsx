@@ -25,9 +25,15 @@ export interface SettingsSection {
   id: SettingsSectionId;
   title: string;
   content: ReactNode;
-  /** What search looks in: each thing it can find here, by its names and help. */
+  /**
+   * What search looks in: each thing it can find here, by its names and help. A card hides by the
+   * same ones, so what's counted is what's shown.
+   */
   texts: readonly string[];
 }
+
+/** Some cards of a section, and what search looks in to find each. */
+export type Cards = Pick<SettingsSection, "texts" | "content">;
 
 /** What a card says it's for. */
 export interface CardText {
@@ -68,13 +74,16 @@ export function FoundCard({
 interface Tell {
   /** Whether the form `form` has edits that aren't saved. */
   unsaved: (form: string, unsaved: boolean) => void;
-  /** Why a change wasn't made, and whether search hides the form. */
-  problem: (text: string, hidden: boolean) => void;
+  /** Why the form's last change wasn't made, and whether search hides the form. */
+  problem: (form: string, text: string, hidden: boolean) => void;
+  /** That's over: the form is asking again, or its change is made. */
+  solved: (form: string) => void;
 }
 
 const SectionContext = createContext<Tell>({
   unsaved: () => undefined,
   problem: () => undefined,
+  solved: () => undefined,
 });
 
 /**
@@ -96,8 +105,10 @@ export function useFormState(unsaved: boolean, problem: { text: string } | strin
   }, [tell, form, unsaved]);
   useEffect(() => {
     const text = typeof problem === "string" ? problem : problem.text;
-    if (text !== "") tell.problem(text, hiddenNow.current);
-  }, [tell, problem]);
+    if (text === "") return;
+    tell.problem(form, text, hiddenNow.current);
+    return () => tell.solved(form);
+  }, [tell, form, problem]);
 }
 
 /** `useFormState` for a form that isn't a component of its own. */
@@ -121,6 +132,7 @@ function Section({
   onFollow,
   onUnsaved,
   onProblem,
+  onSolved,
 }: {
   section: SettingsSection;
   shown: boolean;
@@ -128,14 +140,16 @@ function Section({
   words: readonly string[];
   onFollow: (event: MouseEvent, section: SettingsSectionId) => void;
   onUnsaved: (section: SettingsSectionId, form: string, unsaved: boolean) => void;
-  onProblem: (section: SettingsSectionId, text: string, hidden: boolean) => void;
+  onProblem: (section: SettingsSectionId, form: string, text: string, hidden: boolean) => void;
+  onSolved: (form: string) => void;
 }): ReactNode {
   const tell = useMemo<Tell>(
     () => ({
       unsaved: (form, unsaved) => onUnsaved(id, form, unsaved),
-      problem: (text, hidden) => onProblem(id, text, hidden),
+      problem: (form, text, hidden) => onProblem(id, form, text, hidden),
+      solved: onSolved,
     }),
-    [id, onUnsaved, onProblem],
+    [id, onUnsaved, onProblem, onSolved],
   );
   const found = useCallback((text: string) => hasWords(`${title} ${text}`, words), [title, words]);
   return (
@@ -154,6 +168,12 @@ function Section({
   );
 }
 
+/** A change that wasn't made. */
+interface Problem {
+  section: SettingsSectionId;
+  text: string;
+}
+
 const resultsText = (count: number, text: string): string => {
   if (count === 0) return `Nothing here matches “${text.trim()}”.`;
   return `${count} ${count === 1 ? "result" : "results"}`;
@@ -169,8 +189,8 @@ export function SettingsSections({
 }: {
   sections: readonly SettingsSection[];
 }): ReactNode {
-  const { section: asked } = usePage();
-  const section = sections.find(({ id }) => id === asked) ?? sections[0];
+  const { section: named, sectionAsked: asked } = usePage();
+  const section = sections.find(({ id }) => id === named) ?? sections[0];
   const id = section?.id;
   const title = section?.title;
   const [query, setQuery] = useState("");
@@ -185,8 +205,8 @@ export function SettingsSections({
   );
   /** The forms with unsaved edits, and the section each is in. */
   const [forms, setForms] = useState<ReadonlyMap<string, SettingsSectionId>>(new Map());
-  /** A change that wasn't made, by its section, when its form can't be seen. */
-  const [problems, setProblems] = useState<Partial<Record<SettingsSectionId, string>>>({});
+  /** The changes that weren't made, by their form, when it can't be seen. */
+  const [problems, setProblems] = useState<ReadonlyMap<string, Problem>>(new Map());
   const showing = useRef(shown);
   useLayoutEffect(() => {
     showing.current = shown;
@@ -201,30 +221,40 @@ export function SettingsSections({
       return next;
     });
   }, []);
-  const onProblem = useCallback((one: SettingsSectionId, text: string, hidden: boolean) => {
-    if (hidden || !showing.current.has(one)) setProblems((now) => ({ ...now, [one]: text }));
+  const onProblem = useCallback(
+    (one: SettingsSectionId, form: string, text: string, hidden: boolean) => {
+      if (!hidden && showing.current.has(one)) return;
+      setProblems((now) => new Map(now).set(form, { section: one, text }));
+    },
+    [],
+  );
+  const onSolved = useCallback((form: string) => {
+    setProblems((now) => new Map([...now].filter(([one]) => one !== form)));
   }, []);
 
   // A section's whole content is shown: what's wrong in it is under its form.
   useLayoutEffect(() => {
-    if (id !== undefined && !searching) setProblems((now) => ({ ...now, [id]: undefined }));
+    if (!searching) {
+      setProblems((now) => new Map([...now].filter(([, { section: one }]) => one !== id)));
+    }
   }, [id, searching]);
 
   /** The section focus is on its way to, once it's shown. */
   const following = useRef<SettingsSectionId>(undefined);
-  const before = useRef(id);
+  const before = useRef({ id, asked });
   useLayoutEffect(() => {
-    if (before.current !== id) {
-      before.current = id;
+    // Asked for from elsewhere, such as the menu or Go to, though it may be the one shown.
+    if (before.current.id !== id || before.current.asked !== asked) {
+      before.current = { id, asked };
       following.current = id;
       setQuery("");
     }
     if (following.current === undefined || searching) return;
     document.getElementById(`settings-${following.current}`)?.focus({ preventScroll: true });
     following.current = undefined;
-  }, [id, searching]);
+  }, [id, asked, searching]);
 
-  /** A section's link, when its address is this one's: following it would load the page again. */
+  /** A section's link, when it's the one shown already: its address may not name it. */
   const onFollow = (event: MouseEvent, to: SettingsSectionId) => {
     if (to !== id || !isPlainClick(event)) return;
     event.preventDefault();
@@ -240,16 +270,20 @@ export function SettingsSections({
     if (title !== undefined) document.title = `${title} · Settings · LGTMoose`;
   }, [title]);
 
-  const missed = sections.filter((one) => problems[one.id] !== undefined);
+  const missed = sections.flatMap((one) =>
+    [...problems].flatMap(([form, { section: of, text }]) =>
+      of === one.id ? [{ form, text, id: one.id, title: one.title }] : [],
+    ),
+  );
   return (
     <>
       {missed.map((one) => (
-        <div key={one.id} className="callout callout--danger" role="alert">
+        <div key={one.form} className="callout callout--danger" role="alert">
           <LocalLink href={addressOf(one.id)} onClick={(event) => onFollow(event, one.id)}>
             {one.title}
           </LocalLink>
           {": that didn't work."}
-          <pre className="setting__error">{problems[one.id]}</pre>
+          <pre className="setting__error">{one.text}</pre>
         </div>
       ))}
       <div role="search" className="settings-search">
@@ -305,6 +339,7 @@ export function SettingsSections({
               onFollow={onFollow}
               onUnsaved={onUnsaved}
               onProblem={onProblem}
+              onSolved={onSolved}
             />
           ))}
         </div>
