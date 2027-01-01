@@ -65,3 +65,12 @@ export async function send(
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong.";
 }
+
+/** Why the API refused, or `fallback` with the status when it gave no reason. */
+export function responseError(
+  status: number,
+  body: Record<string, unknown>,
+  fallback: string,
+): string {
+  return typeof body.error === "string" ? body.error : `${fallback} (HTTP ${status}).`;
+}

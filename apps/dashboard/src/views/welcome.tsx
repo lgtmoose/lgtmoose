@@ -1,18 +1,16 @@
 import { useState, type ReactNode } from "react";
-import { api, post } from "../api.js";
+import { api, post, responseError } from "../api.js";
 import { A, RouteLink } from "../components.js";
 import { when } from "../format.js";
 import { useChangeFailed } from "../page.js";
 import type { OnboardingState } from "../types.js";
 import { Badge, Button, EmptyState, PageHeader } from "../ui/kit.js";
 import { Section } from "../ui/section.js";
+import { useRepoScope } from "./repo-scope.js";
+import { useRulePacks } from "./rule-packs.js";
 
 export function loadWelcome(): Promise<OnboardingState> {
   return api<OnboardingState>("/api/onboarding");
-}
-
-function responseError(status: number, body: Record<string, unknown>, fallback: string): string {
-  return typeof body.error === "string" ? body.error : `${fallback} (HTTP ${status}).`;
 }
 
 function bootstrapTone(status: string): "neutral" | "accent" | "warning" {
@@ -31,12 +29,7 @@ function bootstrapTone(status: string): "neutral" | "accent" | "warning" {
 export function WelcomePage({ state: initialState }: { state: OnboardingState }): ReactNode {
   const changeFailed = useChangeFailed();
   const [state, setState] = useState<OnboardingState>(initialState);
-  const [repoEnabled, setRepoEnabled] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(initialState.repositories.map((item) => [item.repo, item.enabled])),
-  );
-  const [selectedPacks, setSelectedPacks] = useState<Set<string>>(
-    () => new Set(initialState.selectedRulePacks),
-  );
+  const repos = useRepoScope(state.repositories);
   const [selectedPull, setSelectedPull] = useState<string>(() => {
     const first = initialState.candidateOpenPulls[0];
     return first === undefined ? "" : `${first.repo}#${first.prNumber}`;
@@ -52,16 +45,11 @@ export function WelcomePage({ state: initialState }: { state: OnboardingState })
 
   const isOwner = state.organization.activeRole === "owner";
   const enabledRepos = state.repositories
-    .filter((item) => repoEnabled[item.repo] === true)
+    .filter((item) => repos.enabled(item))
     .map((item) => item.repo);
-  const mandatoryIds = new Set(
-    state.availableRulePacks.filter((pack) => pack.mandatory).map((pack) => pack.id),
-  );
 
   function syncFromState(next: OnboardingState): void {
     setState(next);
-    setRepoEnabled(Object.fromEntries(next.repositories.map((item) => [item.repo, item.enabled])));
-    setSelectedPacks(new Set(next.selectedRulePacks));
     if (next.candidateOpenPulls.length > 0) {
       const currentExists = next.candidateOpenPulls.some(
         (pr) => `${pr.repo}#${pr.prNumber}` === selectedPull,
@@ -82,44 +70,37 @@ export function WelcomePage({ state: initialState }: { state: OnboardingState })
     setRepoMessage("");
     try {
       const res = await post("/api/onboarding/repositories", {
-        repositories: state.repositories.map((item) => ({
-          repo: item.repo,
-          enabled: repoEnabled[item.repo] ?? item.enabled,
-        })),
+        repositories: repos.changed,
       });
       if (res.status >= 400) {
+        if (res.status >= 500) repos.keep();
         setRepoMessage(responseError(res.status, res.body, "Could not save repositories"));
         return;
       }
       syncFromState(res.body as unknown as OnboardingState);
+      repos.saved();
       setRepoMessage("Saved repositories in scope.");
     } catch (error) {
-      await changeFailed(error, setRepoMessage);
+      await changeFailed(error, (why) => {
+        repos.keep();
+        setRepoMessage(why);
+      });
     } finally {
       setSavingRepos(false);
     }
   }
 
-  async function saveRulePacks(): Promise<void> {
-    setSavingPacks(true);
-    setPackMessage("");
-    try {
-      const res = await post("/api/onboarding/rule-packs", {
-        rulepacks: [...selectedPacks],
-      });
-      if (res.status >= 400) {
-        setPackMessage(responseError(res.status, res.body, "Could not save rule packs"));
-        return;
-      }
-      const nextState = res.body.state as OnboardingState | undefined;
-      if (nextState !== undefined) syncFromState(nextState);
-      setPackMessage("Saved default rule packs.");
-    } catch (error) {
-      await changeFailed(error, setPackMessage);
-    } finally {
-      setSavingPacks(false);
-    }
-  }
+  const packs = useRulePacks({
+    path: "/api/onboarding/rule-packs",
+    stored: state.selectedRulePacks,
+    onBusy: setSavingPacks,
+    onStored: (selectedRulePacks) => setState((now) => ({ ...now, selectedRulePacks })),
+    onSaved: (body) => {
+      if (body.state !== undefined) syncFromState(body.state as OnboardingState);
+    },
+    say: setPackMessage,
+    refuse: setPackMessage,
+  });
 
   async function startBootstrap(): Promise<void> {
     setStartingBootstrap(true);
@@ -273,17 +254,14 @@ export function WelcomePage({ state: initialState }: { state: OnboardingState })
               )}
               <div className="welcome-list">
                 {state.repositories.map((item) => {
-                  const checked = repoEnabled[item.repo] ?? item.enabled;
+                  const checked = repos.enabled(item);
                   return (
                     <label key={item.repo} className="welcome-option">
                       <input
                         type="checkbox"
                         checked={checked}
                         disabled={!isOwner || savingRepos}
-                        onChange={(event) => {
-                          const next = event.target.checked;
-                          setRepoEnabled((prev) => ({ ...prev, [item.repo]: next }));
-                        }}
+                        onChange={(event) => repos.toggle(item.repo, event.target.checked)}
                       />
                       <span className="welcome-option__label">{item.repo}</span>
                       <Badge tone="neutral">{item.private ? "private" : "public"}</Badge>
@@ -315,7 +293,7 @@ export function WelcomePage({ state: initialState }: { state: OnboardingState })
         <div className="card welcome-step">
           <div className="welcome-list">
             {state.availableRulePacks.map((pack) => {
-              const checked = pack.mandatory || selectedPacks.has(pack.id);
+              const checked = pack.mandatory || packs.selected.has(pack.id);
               return (
                 <label key={pack.id} className="welcome-option">
                   <input
@@ -323,14 +301,7 @@ export function WelcomePage({ state: initialState }: { state: OnboardingState })
                     checked={checked}
                     disabled={!isOwner || pack.mandatory || savingPacks}
                     onChange={(event) => {
-                      if (mandatoryIds.has(pack.id)) return;
-                      const isChecked = event.target.checked;
-                      setSelectedPacks((prev) => {
-                        const next = new Set(prev);
-                        if (isChecked) next.add(pack.id);
-                        else next.delete(pack.id);
-                        return next;
-                      });
+                      if (!pack.mandatory) packs.toggle(pack.id, event.target.checked);
                     }}
                   />
                   <span>
@@ -346,7 +317,7 @@ export function WelcomePage({ state: initialState }: { state: OnboardingState })
             <Button
               variant="primary"
               disabled={!isOwner || savingPacks}
-              onClick={() => void saveRulePacks()}
+              onClick={() => void packs.save()}
             >
               {savingPacks ? "Saving…" : "Save rule packs"}
             </Button>

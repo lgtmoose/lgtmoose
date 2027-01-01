@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { post } from "../api.js";
+import { post, responseError } from "../api.js";
 import { A, Table } from "../components.js";
 import { when } from "../format.js";
 import { useChangeFailed } from "../page.js";
@@ -10,6 +10,8 @@ import type {
 } from "../types.js";
 import { Badge, Button, Select, Switch, TextField } from "../ui/kit.js";
 import { useDraft } from "./draft.js";
+import { useRepoScope } from "./repo-scope.js";
+import { useRulePacks } from "./rule-packs.js";
 import { cardText, FormState, FoundCard, type Cards, type CardText } from "./settings-sections.js";
 
 /**
@@ -22,10 +24,6 @@ import { cardText, FormState, FoundCard, type Cards, type CardText } from "./set
  * - Plan & billing link
  * - Organization members & roles (sole-owner demotion guarded server-side)
  */
-
-function responseError(status: number, body: Record<string, unknown>, fallback: string): string {
-  return typeof body.error === "string" ? body.error : `${fallback} (HTTP ${status}).`;
-}
 
 function parseCapDraft(text: string): number | null | "invalid" {
   const trimmed = text.trim();
@@ -80,9 +78,6 @@ const CARDS = {
   },
 } satisfies Record<CardId, CardText>;
 
-const sameIds = (ids: ReadonlySet<string>, list: readonly string[]): boolean =>
-  ids.size === list.length && list.every((id) => ids.has(id));
-
 /**
  * The organization's cards, by the section of Settings each is in; none without `initial`. They
  * share one state, since every save answers with all of it, and one is saved at a time.
@@ -97,16 +92,7 @@ export function useOrgSettings({
   const changeFailed = useChangeFailed();
   const [state, setState] = useState<OrgSettingsState | undefined>(initial);
   // What's been edited and not saved, apart from `state`: a card's save empties only its own.
-  const [repoEnabled, setRepoEnabled] = useState<Record<string, boolean>>({});
-  /** The ones sent by a save whose answer was lost: to send again, whatever is stored. */
-  const [keptRepos, setKeptRepos] = useState<ReadonlySet<string>>(new Set());
-  /** The packs picked, and the list they were picked from: another card's save can load a newer one. */
-  const [packsDraft, setPacksDraft] = useState<{
-    from: readonly string[];
-    picked: ReadonlySet<string>;
-  }>();
-  /** The lists sent by saves whose answer was lost: any of them may be the stored one by now. */
-  const [lostPacks, setLostPacks] = useState<readonly ReadonlySet<string>[]>([]);
+  const repos = useRepoScope(state?.repositories ?? []);
   const [linearApiKey, setLinearApiKey] = useState("");
   const [linearTeamKeys, setLinearTeamKeys, teamKeysEdited] = useDraft(
     (state?.tickets.linear.teamKeys ?? []).join(", "),
@@ -132,30 +118,32 @@ export function useOrgSettings({
   /** Why each card's last change wasn't made. */
   const [refused, setRefused] = useState<Partial<Record<CardId, { text: string }>>>({});
 
-  if (state === undefined) return undefined;
-  const loadedPacks = packsDraft?.from ?? state.selectedRulePacks;
-  const selectedPacks = packsDraft?.picked ?? new Set(loadedPacks);
-  const packsEdited = lostPacks.length > 0 || !sameIds(selectedPacks, loadedPacks);
-  const changedRepos = state.repositories.flatMap(({ repo, enabled }) => {
-    const wanted = repoEnabled[repo] ?? enabled;
-    return wanted === enabled && !keptRepos.has(repo) ? [] : [{ repo, enabled: wanted }];
-  });
-  // As `useDraft`: a choice that's the stored one again is no edit.
-  if (packsDraft !== undefined && !packsEdited) setPacksDraft(undefined);
-  if (Object.keys(repoEnabled).length > changedRepos.length) {
-    setRepoEnabled(Object.fromEntries(changedRepos.map(({ repo, enabled }) => [repo, enabled])));
-  }
-
-  // The switch and its cap are one decision: an edit to either sends both, as shown.
-  const overageEdited = overageCapEdited || overageEnabledEdited;
-  const spendEdited = monthlyEdited || perRepoEdited || overageEdited;
-
   const refuse = (card: CardId, say: (text: string) => void, text: string): void => {
     say(text);
     setRefused((now) => ({ ...now, [card]: { text } }));
   };
   /** As a card asks again. */
   const forget = (card: CardId): void => setRefused((now) => ({ ...now, [card]: undefined }));
+  const packs = useRulePacks({
+    path: "/api/org/settings/rule-packs",
+    stored: state?.selectedRulePacks ?? [],
+    onBusy: (busy) => {
+      if (busy) forget("packs");
+      setBusyKey(busy ? "rulepacks" : undefined);
+    },
+    onStored: (selectedRulePacks) => setState((now) => now && { ...now, selectedRulePacks }),
+    onSaved: (body) => {
+      if (body.state !== undefined) setState(body.state as OrgSettingsState);
+    },
+    say: setPackMsg,
+    refuse: (why) => refuse("packs", setPackMsg, why),
+  });
+
+  if (state === undefined) return undefined;
+  // The switch and its cap are one decision: an edit to either sends both, as shown.
+  const overageEdited = overageCapEdited || overageEnabledEdited;
+  const spendEdited = monthlyEdited || perRepoEdited || overageEdited;
+
   /** Tells the section around a card about it. */
   const formState = (card: CardId, unsaved: boolean): ReactNode => (
     <FormState unsaved={unsaved} problem={refused[card]} />
@@ -163,20 +151,18 @@ export function useOrgSettings({
 
   async function saveRepositories(): Promise<void> {
     forget("repos");
-    if (changedRepos.length === 0) {
+    if (repos.changed.length === 0) {
       setRepoMsg(NO_CHANGES);
       return;
     }
-    const keep = () =>
-      setKeptRepos((now) => new Set([...now, ...changedRepos.map(({ repo }) => repo)]));
     setBusyKey("repos");
     setRepoMsg("");
     try {
       const res = await post("/api/org/settings/repositories", {
-        repositories: changedRepos,
+        repositories: repos.changed,
       });
       if (res.status >= 400) {
-        if (res.status >= 500) keep();
+        if (res.status >= 500) repos.keep();
         refuse(
           "repos",
           setRepoMsg,
@@ -185,81 +171,12 @@ export function useOrgSettings({
         return;
       }
       setState(res.body as unknown as OrgSettingsState);
-      setRepoEnabled({});
-      setKeptRepos(new Set());
+      repos.saved();
       setRepoMsg("Saved repositories in scope.");
     } catch (error) {
       await changeFailed(error, (why) => {
-        keep();
+        repos.keep();
         refuse("repos", setRepoMsg, why);
-      });
-    } finally {
-      setBusyKey(undefined);
-    }
-  }
-
-  async function saveRulePacks(was: readonly string[] = loadedPacks): Promise<void> {
-    forget("packs");
-    setBusyKey("rulepacks");
-    setPackMsg("");
-    /** It may have been stored all the same: what's ticked now stays to send. */
-    const keep = () => {
-      setLostPacks((now) => [...now, selectedPacks]);
-      setPacksDraft({ from: loadedPacks, picked: selectedPacks });
-    };
-    try {
-      const res = await post("/api/org/settings/rule-packs", {
-        rulepacks: [...selectedPacks],
-        was,
-      });
-      if (res.status === 409 && Array.isArray(res.body.rulepacks)) {
-        const stored = res.body.rulepacks as string[];
-        // This page's own earlier save, whose answer was lost: nobody else's change to show.
-        if (!sameIds(new Set(was), stored) && lostPacks.some((lost) => sameIds(lost, stored))) {
-          setState((now) => now && { ...now, selectedRulePacks: stored });
-          await saveRulePacks(stored);
-          return;
-        }
-        // The stored list, with what was ticked or unticked here, since the page loaded or since a
-        // save whose answer was lost, done to it.
-        const before = [new Set(loadedPacks), ...lostPacks];
-        const changed = (id: string) =>
-          before.some((list) => list.has(id) !== selectedPacks.has(id));
-        const mine = new Set(
-          [...new Set([...stored, ...selectedPacks])].filter((id) =>
-            changed(id) ? selectedPacks.has(id) : stored.includes(id),
-          ),
-        );
-        setState((now) => now && { ...now, selectedRulePacks: stored });
-        setPacksDraft({ from: stored, picked: mine });
-        setLostPacks([]);
-        refuse(
-          "packs",
-          setPackMsg,
-          sameIds(mine, stored)
-            ? "The rule packs were changed since this page loaded. This is the list now, and it has all your changes."
-            : "The rule packs were changed since this page loaded, so yours weren't saved. This is the new list with your changes. Save again to keep them.",
-        );
-        return;
-      }
-      if (res.status >= 400) {
-        if (res.status >= 500) keep();
-        refuse(
-          "packs",
-          setPackMsg,
-          responseError(res.status, res.body, "Could not save rule packs"),
-        );
-        return;
-      }
-      const next = res.body.state as OrgSettingsState | undefined;
-      if (next !== undefined) setState(next);
-      setPacksDraft(undefined);
-      setLostPacks([]);
-      setPackMsg("Saved default rule packs.");
-    } catch (error) {
-      await changeFailed(error, (why) => {
-        keep();
-        refuse("packs", setPackMsg, why);
       });
     } finally {
       setBusyKey(undefined);
@@ -423,24 +340,21 @@ export function useOrgSettings({
     repositories: (
       <>
         <FoundCard {...CARDS.repos}>
-          {formState("repos", changedRepos.length > 0)}
+          {formState("repos", repos.changed.length > 0)}
           {state.repositories.length === 0 ? (
             <p className="muted">No repositories synced from the GitHub App installation yet.</p>
           ) : (
             <div className="org-stack">
               <div className="welcome-list">
                 {state.repositories.map((item) => {
-                  const checked = repoEnabled[item.repo] ?? item.enabled;
+                  const checked = repos.enabled(item);
                   return (
                     <label key={item.repo} className="welcome-option">
                       <input
                         type="checkbox"
                         checked={checked}
                         disabled={busyKey !== undefined}
-                        onChange={(event) => {
-                          const next = event.target.checked;
-                          setRepoEnabled((prev) => ({ ...prev, [item.repo]: next }));
-                        }}
+                        onChange={(event) => repos.toggle(item.repo, event.target.checked)}
                       />
                       <span className="welcome-option__label">{item.repo}</span>
                       <Badge tone="neutral">{item.private ? "private" : "public"}</Badge>
@@ -465,11 +379,11 @@ export function useOrgSettings({
         </FoundCard>
 
         <FoundCard {...CARDS.packs}>
-          {formState("packs", packsEdited)}
+          {formState("packs", packs.edited)}
           <div className="org-stack">
             <div className="welcome-list">
               {state.availableRulePacks.map((pack) => {
-                const checked = pack.mandatory || selectedPacks.has(pack.id);
+                const checked = pack.mandatory || packs.selected.has(pack.id);
                 return (
                   <label key={pack.id} className="welcome-option">
                     <input
@@ -477,12 +391,7 @@ export function useOrgSettings({
                       checked={checked}
                       disabled={pack.mandatory || busyKey !== undefined}
                       onChange={(event) => {
-                        if (pack.mandatory) return;
-                        const isChecked = event.target.checked;
-                        const next = new Set(selectedPacks);
-                        if (isChecked) next.add(pack.id);
-                        else next.delete(pack.id);
-                        setPacksDraft({ from: loadedPacks, picked: next });
+                        if (!pack.mandatory) packs.toggle(pack.id, event.target.checked);
                       }}
                     />
                     <span>
@@ -498,7 +407,7 @@ export function useOrgSettings({
               <Button
                 variant="primary"
                 disabled={busyKey !== undefined}
-                onClick={() => void saveRulePacks()}
+                onClick={() => void packs.save()}
               >
                 {busyKey === "rulepacks" ? "Saving…" : "Save rule packs"}
               </Button>
