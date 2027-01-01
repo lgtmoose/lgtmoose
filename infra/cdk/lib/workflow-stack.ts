@@ -11,6 +11,7 @@ import {
 } from "aws-cdk-lib";
 import {
   Alarm,
+  type CfnAlarm,
   ComparisonOperator,
   MathExpression,
   Metric,
@@ -123,6 +124,11 @@ export const CREDENTIAL_CHECK_INTERVAL = Duration.hours(6);
 
 /** The reconciler's limit per run: listing every open PR of every installation. */
 export const RECONCILE_TIMEOUT = Duration.minutes(10);
+
+/** How many intervals in a row without a clean reconciler run raise its alarm. */
+const RECONCILE_ALARM_INTERVALS = 3;
+/** CloudWatch's longest alarm warm-up, in minutes. */
+const MAX_WARM_UP_MINUTES = 2880;
 
 /**
  * The dispatcher's limit per job. It's well under the job queue's visibility timeout (five
@@ -919,6 +925,7 @@ export class WorkflowStack extends Stack {
 
     this.budgetAlarms(props.budgets);
     this.spendRiseAlarm();
+    this.reconcilerAlarm(props.reconcileIntervalMinutes);
 
     this.conversationQueue = this.conversationQueueOf();
     this.queueRefreshTriggerQueue = multiTenant ? this.queueRefreshTriggerQueueOf() : undefined;
@@ -1747,6 +1754,44 @@ export class WorkflowStack extends Stack {
       evaluationPeriods: 1,
       treatMissingData: TreatMissingData.IGNORE,
     });
+  }
+
+  /**
+   * Alarms when the reconciler has no clean run for several intervals in a row (NIC-2488). Each run
+   * that gets to its end logs `ReconcileErrors`, 0 when it's clean, so one metric says it all: a run
+   * that threw first, timed out, was throttled or never started logs none, and `FILL` counts the
+   * interval as failed. One metric is also what the alarm is billed for. `Minimum`: one clean run in
+   * an interval is enough, such as Lambda's retry. At the longest interval, a day, the window is 3
+   * days of CloudWatch's 7. The warm-up keeps it quiet until a new deployment's first runs.
+   */
+  private reconcilerAlarm(intervalMinutes: number): void {
+    const window = RECONCILE_ALARM_INTERVALS * intervalMinutes;
+    const alarm = new Alarm(this, "ReconcilerFailingAlarm", {
+      alarmDescription: `LGTMoose's reconciler had no run without errors for ${RECONCILE_ALARM_INTERVALS} intervals in a row (${window} minutes): its runs had errors, failed or didn't start. See docs/troubleshooting.md, The reconciler alarm fired.`,
+      metric: new MathExpression({
+        expression: "FILL(errors, 1)",
+        usingMetrics: {
+          errors: new Metric({
+            namespace: "LGTMoose",
+            metricName: "ReconcileErrors",
+            dimensionsMap: { Component: "reconciler" },
+            statistic: "Minimum",
+          }),
+        },
+        period: Duration.minutes(intervalMinutes),
+        label: "Fewest errors in a reconciler run",
+      }),
+      threshold: 1,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      evaluationPeriods: RECONCILE_ALARM_INTERVALS,
+      // `FILL` has nothing to fill when no run logged the metric at all.
+      treatMissingData: TreatMissingData.BREACHING,
+    });
+    (alarm.node.defaultChild as CfnAlarm).warmUpConfiguration = {
+      // Not ended early by what `FILL` makes up. An hour at least, for the deploy to finish.
+      onlyStartEvaluatingAfterWarmUpPeriodEnds: true,
+      warmUpPeriodDurationInMinutes: Math.min(Math.max(window, 60), MAX_WARM_UP_MINUTES),
+    };
   }
 
   /**

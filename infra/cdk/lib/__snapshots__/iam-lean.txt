@@ -850,6 +850,13 @@ Lgtmoose-Workflow/ReconcileSchedule3E7728F7 ScheduleExpression "rate(30 minutes)
 Lgtmoose-Workflow/ReconcileSchedule3E7728F7 ScheduleExpressionTimezone "Etc/UTC"
 Lgtmoose-Workflow/ReconcileSchedule3E7728F7 State "ENABLED"
 Lgtmoose-Workflow/ReconcileSchedule3E7728F7 Target {"Arn":"⟪GetAtt:ReconcileFunction30829CB6.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":0},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget55debfE07298B4.Arn⟫"}
+Lgtmoose-Workflow/ReconcilerFailingAlarm0E3D1800 AlarmDescription "LGTMoose's reconciler had no run without errors for 3 intervals in a row (90 minutes): its runs had errors, failed or didn't start. See docs/troubleshooting.md, The reconciler alarm fired."
+Lgtmoose-Workflow/ReconcilerFailingAlarm0E3D1800 ComparisonOperator "GreaterThanOrEqualToThreshold"
+Lgtmoose-Workflow/ReconcilerFailingAlarm0E3D1800 EvaluationPeriods 3
+Lgtmoose-Workflow/ReconcilerFailingAlarm0E3D1800 Metrics [{"Expression":"FILL(errors, 1)","Id":"expr_1","Label":"Fewest errors in a reconciler run","ReturnData":true},{"Id":"errors","MetricStat":{"Metric":{"Dimensions":[{"Name":"Component","Value":"reconciler"}],"MetricName":"ReconcileErrors","Namespace":"LGTMoose"},"Period":1800,"Stat":"Minimum"},"ReturnData":false}]
+Lgtmoose-Workflow/ReconcilerFailingAlarm0E3D1800 Threshold 1
+Lgtmoose-Workflow/ReconcilerFailingAlarm0E3D1800 TreatMissingData "breaching"
+Lgtmoose-Workflow/ReconcilerFailingAlarm0E3D1800 WarmUpConfiguration {"OnlyStartEvaluatingAfterWarmUpPeriodEnds":true,"WarmUpPeriodDurationInMinutes":90}
 Lgtmoose-Workflow/ReviewBrokerExecutionPolicyB1A7466A Roles ["⟪Ref:ReviewBrokerFunctionServiceRole6DA21248⟫"]
 Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Architectures ["arm64"]
 Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Workflow/Review/BrokerFunction/Code⟫.zip"}

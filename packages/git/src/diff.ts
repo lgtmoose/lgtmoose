@@ -54,6 +54,18 @@ export interface FileDiff {
   alsoReviewedAs?: string[];
 }
 
+/** What git stores at a path, as its mode says. */
+export type FileKind = "file" | "executable" | "symlink" | "submodule";
+
+/** A path whose mode a diff changes, or adds as something other than a plain file (NIC-2327). */
+export interface ModeChange {
+  /** Path at head. */
+  path: string;
+  /** What it was at the base. Undefined: the PR adds the path. */
+  from?: FileKind;
+  to: FileKind;
+}
+
 export interface ReviewDiff {
   kind: "full" | "incremental";
   /** The merge base of the base branch and head: the PR's starting point. */
@@ -74,6 +86,11 @@ export interface ReviewDiff {
    * full review.
    */
   prFiles: FileDiff[];
+  /**
+   * Every mode change of the PR against the merge base, whatever the kind (`modeChanges`). For
+   * the summary alone: a mode doesn't count as a change to review.
+   */
+  modeChanges: ModeChange[];
   /**
    * Incremental reviews with `reviewedAt` only: paths reviewed at a commit still here whose PR
    * change hasn't moved since, so they're covered at this head too (whether or not the PR still
@@ -339,6 +356,31 @@ export async function changedPaths(repo: Repo, from: string, to: string): Promis
   return pathsOf(await rawDiff(repo, from, to));
 }
 
+const KINDS: Record<string, FileKind> = {
+  "100644": "file",
+  "100755": "executable",
+  "120000": "symlink",
+  [GITLINK]: "submodule",
+};
+
+/**
+ * The mode changes in a `rawDiff`: a path that became something else, and a new one that's an
+ * executable file or a symbolic link. A new submodule isn't one, and nor is a deleted path: the
+ * file list shows both.
+ */
+export function modeChanges(raw: RawDiff): ModeChange[] {
+  return raw.entries.flatMap((entry): ModeChange[] => {
+    const to = KINDS[entry.newMode];
+    if (to === undefined || entry.status === "deleted") return [];
+    const path = entry.newPath;
+    if (entry.status === "added") {
+      return to === "executable" || to === "symlink" ? [{ path, to }] : [];
+    }
+    const from = KINDS[entry.oldMode];
+    return from === undefined || from === to ? [] : [{ path, from, to }];
+  });
+}
+
 /** The files a `rawDiff` changes. */
 export function pathsOf(raw: RawDiff): ChangedPath[] {
   return raw.entries.map((entry) => {
@@ -581,8 +623,14 @@ function sinceBaseline(file: FileDiff, base: Baseline): FileDiff | undefined {
  */
 export async function reviewDiff(repo: Repo, options: DiffOptions): Promise<ReviewDiff> {
   const mergeBase = (await repo.git(["merge-base", options.baseSha, repo.headSha])).trim();
-  const files = await diffRange(repo, mergeBase, repo.headSha);
-  const result = { mergeBase, headSha: repo.headSha, prFiles: files };
+  const raw = await rawDiff(repo, mergeBase, repo.headSha);
+  const files = await diffRange(repo, mergeBase, repo.headSha, { raw });
+  const result = {
+    mergeBase,
+    headSha: repo.headSha,
+    prFiles: files,
+    modeChanges: modeChanges(raw),
+  };
   const prFileAt = new Map(files.map((file) => [file.path, file]));
   const { reviewedAt } = options;
   if (reviewedAt === undefined || reviewedAt.size === 0) {

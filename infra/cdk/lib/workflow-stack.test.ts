@@ -833,6 +833,58 @@ describe("the spend rise alarm (NIC-2606)", () => {
   });
 });
 
+describe("the reconciler alarm (NIC-2488)", () => {
+  it.each([
+    [5, 60],
+    [30, 90],
+    [1440, 2880],
+  ])(
+    "at a %i-minute interval, needs 3 intervals with no clean run, after %i minutes' warm-up",
+    (interval, warmUp) => {
+      const app = buildApp(
+        parseDeployConfig({
+          allowedOrgs: ["lgtmoose"],
+          providers: [{ id: "claude", harness: "claude-code", auth: "oauth-token" }],
+          reconcileIntervalMinutes: interval,
+        }),
+        appWithoutBundling(),
+      );
+      const alarms = Object.entries(
+        Template.fromStack(app.workflow).findResources("AWS::CloudWatch::Alarm"),
+      ).filter(([id]) => id.startsWith("ReconcilerFailingAlarm"));
+      expect(alarms).toHaveLength(1);
+      const properties = alarms[0]?.[1].Properties as Record<string, unknown>;
+      expect(properties).toMatchObject({
+        Threshold: 1,
+        ComparisonOperator: "GreaterThanOrEqualToThreshold",
+        EvaluationPeriods: 3,
+        TreatMissingData: "breaching",
+        WarmUpConfiguration: {
+          OnlyStartEvaluatingAfterWarmUpPeriodEnds: true,
+          WarmUpPeriodDurationInMinutes: warmUp,
+        },
+      });
+      // One metric: the alarm is billed for each it reads.
+      const metrics = properties.Metrics as { Expression?: string; MetricStat?: unknown }[];
+      expect(metrics.flatMap((metric) => metric.Expression ?? [])).toEqual(["FILL(errors, 1)"]);
+      expect(metrics.flatMap((metric) => metric.MetricStat ?? [])).toEqual([
+        {
+          Metric: {
+            Namespace: "LGTMoose",
+            MetricName: "ReconcileErrors",
+            Dimensions: [{ Name: "Component", Value: "reconciler" }],
+          },
+          Period: interval * 60,
+          Stat: "Minimum",
+        },
+      ]);
+      // CloudWatch's longest window is 7 days, or a day for a period under an hour.
+      expect(3 * interval * 60).toBeLessThanOrEqual(interval < 60 ? 86_400 : 604_800);
+    },
+    120_000,
+  );
+});
+
 describe("dispatcher", () => {
   function dispatcher() {
     const entry = Object.entries(resources).find(

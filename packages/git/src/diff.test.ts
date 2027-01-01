@@ -193,6 +193,59 @@ describe("reviewDiff: edge cases", () => {
     ]);
   });
 
+  // NIC-2327
+  it("names the whole PR's mode changes, and only those", async () => {
+    await setUp({
+      "deploy.sh": "echo deploy\n",
+      "was-run.sh": "echo run\n",
+      "old name.sh": lines(20),
+      "link-to-be": "text\n",
+      "module-to-be": "text\n",
+      "edited.sh": "echo 1\n",
+      "gone.sh": "echo gone\n",
+    });
+    await fixture.symlink("edited.sh", "unlinked");
+    await fixture.git(["add", "--all"]);
+    await fixture.git(["update-index", "--chmod=+x", "was-run.sh", "edited.sh", "gone.sh"]);
+    await fixture.git(["commit", "-qm", "modes"]);
+    await fixture.git(["checkout-index", "-fa"]);
+    const base = await fixture.commitGitlink("vendor/lib", "1".repeat(40), "add submodule");
+    await fixture.commitGitlink("vendor/lib", "2".repeat(40), "bump submodule");
+    await fixture.commitGitlink("vendor/new", "3".repeat(40), "new submodule");
+
+    const at = async (path: string) => (await fixture.git(["rev-parse", `HEAD:${path}`])).trim();
+    const set = (mode: string, blob: string, path: string) =>
+      fixture.git(["update-index", "--add", "--cacheinfo", `${mode},${blob},${path}`]);
+    const script = await at("deploy.sh");
+    await set("100755", script, "deploy.sh");
+    await set("100644", await at("was-run.sh"), "was-run.sh");
+    await set("100755", await at("old name.sh"), "new `name`.sh");
+    await set("120000", script, "link-to-be");
+    await set("160000", "4".repeat(40), "module-to-be");
+    await set("100755", script, "unlinked");
+    await set("100755", script, "edited.sh");
+    await set("100755", script, "added.sh");
+    await set("120000", await at("unlinked"), "added-link");
+    await set("100644", script, "plain.txt");
+    await fixture.git(["update-index", "--force-remove", "old name.sh", "gone.sh"]);
+    await fixture.git(["commit", "-qm", "change modes"]);
+    await fixture.git(["push", "--quiet", "--force", "--all", "origin"]);
+    const head = (await fixture.git(["rev-parse", "HEAD"])).trim();
+
+    const diff = await reviewDiff(await clone(head, [base]), { baseSha: base });
+    const sorted = diff.modeChanges.toSorted((a, b) => (a.path < b.path ? -1 : 1));
+    expect(sorted).toEqual([
+      { path: "added-link", to: "symlink" },
+      { path: "added.sh", to: "executable" },
+      { path: "deploy.sh", from: "file", to: "executable" },
+      { path: "link-to-be", from: "file", to: "symlink" },
+      { path: "module-to-be", from: "file", to: "submodule" },
+      { path: "new `name`.sh", from: "file", to: "executable" },
+      { path: "unlinked", from: "symlink", to: "executable" },
+      { path: "was-run.sh", from: "executable", to: "file" },
+    ]);
+  }, 30_000);
+
   it("only calls an edit mechanical when an import changed", async () => {
     const base = await setUp({
       "a.ts": "import x from 'x';\n\nexport const a = x;\n",

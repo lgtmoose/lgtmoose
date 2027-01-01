@@ -111,6 +111,25 @@ describe("drizzleConversationStore", () => {
     expect(await dispatch.latest("acme/shop", 40)).toEqual({ eventAt: T1, closed: false });
   });
 
+  it("says which head was reviewed last, from the PR's record (NIC-2199)", async () => {
+    expect(await store.lastReviewedHead("acme/shop", 70)).toBeUndefined();
+    const id = await pull(70);
+    expect(await store.lastReviewedHead("acme/shop", 70)).toBeUndefined();
+    await db.update(pullRequests).set({ lastReviewedSha: "h2" }).where(eq(pullRequests.id, id));
+    // A second row, by the lowercase name, isn't the record.
+    await db.insert(pullRequests).values({
+      installationId: 1,
+      repo: "acme/shop",
+      number: 70,
+      author: "dev",
+      headSha: "h1",
+      baseSha: "b",
+      lastReviewedSha: "h1",
+    });
+    expect(await store.lastReviewedHead("acme/shop", 70)).toBe("h2");
+    expect(await store.lastReviewedHead("acme/shop", 71)).toBeUndefined();
+  });
+
   it("finds the PRs at a commit, and whether its newest decision was incomplete (NIC-2114)", async () => {
     const sha = "9".repeat(40);
     await dispatch.advance("acme/shop", 61, T1, false, sha);

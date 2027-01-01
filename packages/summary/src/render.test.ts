@@ -1217,6 +1217,86 @@ describe("renderSummary", () => {
     expect(text).not.toContain("registries");
   });
 
+  // NIC-2327
+  describe("file modes", () => {
+    const block = (modeChanges: SummaryInput["modeChanges"]) => {
+      const text = renderSummary(input(modeChanges === undefined ? {} : { modeChanges }));
+      const start = text.indexOf("<details open>\n<summary>File modes</summary>");
+      return start === -1 ? undefined : text.slice(start, text.indexOf("\n</details>", start));
+    };
+
+    it("says what each path became, those that changed before new ones", () => {
+      expect(
+        block([
+          { path: "a-new.sh", to: "executable" },
+          { path: "a-new-link", to: "symlink" },
+          { path: "x", from: "file", to: "symlink" },
+          { path: "deploy.sh", from: "file", to: "executable" },
+          { path: "run.sh", from: "executable", to: "file" },
+          { path: "lib", from: "file", to: "submodule" },
+          { path: "real.sh", from: "symlink", to: "executable" },
+          { path: "real.txt", from: "symlink", to: "file" },
+        ])?.split("\n"),
+      ).toEqual([
+        "<details open>",
+        "<summary>File modes</summary>",
+        "",
+        "- `deploy.sh` is now executable",
+        "- `lib` is now a submodule",
+        "- `real.sh` is now an executable file, not a symbolic link",
+        "- `real.txt` is now a regular file, not a symbolic link",
+        "- `run.sh` is no longer executable",
+        "- `x` is now a symbolic link",
+        "- `a-new-link` is new, and a symbolic link",
+        "- `a-new.sh` is new, and executable",
+        "",
+      ]);
+    });
+
+    it("says nothing without one", () => {
+      expect(block([])).toBeUndefined();
+      expect(block(undefined)).toBeUndefined();
+    });
+
+    it("names ten, then counts the rest", () => {
+      const many = Array.from({ length: 250 }, (_, i) => ({
+        path: `bin/${String(i).padStart(3, "0")}`,
+        from: "file" as const,
+        to: "executable" as const,
+      }));
+      const lines = block(many)
+        ?.split("\n")
+        .filter((line) => line.startsWith("- "));
+      expect(lines).toHaveLength(11);
+      expect(lines?.at(-1)).toBe("- …and 240 more");
+    });
+
+    it("shows a path Markdown would act on as text", () => {
+      const paths = [
+        "a|b @someone #1 <b>.sh",
+        "x`y`[z](http://e.example) @me.sh",
+        "a\n# b\n</details>",
+      ];
+      const text = block(paths.map((path) => ({ path, from: "file", to: "executable" })));
+      expect(text).toContain("- `a|b @someone #1 <b>.sh` is now executable");
+      expect(text).toContain("- x\\`y\\`\\[z\\]");
+      expect(text).not.toMatch(/[^\\]@me/);
+      expect(text).toContain("- `a # b </details>` is now executable");
+    });
+
+    it("closes its block when the comment is cut in or after it", () => {
+      const modeChanges = Array.from({ length: 10 }, (_, i) => ({
+        path: `bin/${i}${"x".repeat(50)}`,
+        to: "executable" as const,
+      }));
+      for (let maxLength = 900; maxLength < 2_500; maxLength += 50) {
+        const lines = renderSummary(input({ modeChanges }), { maxLength }).split("\n");
+        const opened = lines.filter((line) => /^<details(?: open)?>$/.test(line)).length;
+        expect(lines.filter((line) => line === "</details>")).toHaveLength(opened);
+      }
+    });
+  });
+
   it("cuts whole lines from the end as a last resort, and says so", () => {
     const text = renderSummary(input(), { maxLength: 900 });
     expect(text.length).toBeLessThanOrEqual(900);

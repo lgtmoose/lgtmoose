@@ -75,6 +75,22 @@ If reviews on a Claude token or API key approve almost every time, finish in a f
 
 **The sandbox can't reach a host.** Sandbox tasks reach only their providers' model APIs and `extraEgressHosts`, through the egress proxy. A refused request counts in the `EgressBlocked` metric, and the proxy's log names the host. Add a regional endpoint or gateway to `extraEgressHosts` if you need one; GitHub's hosts are always refused. On AWS, requests through the egress proxy to a same-region S3 bucket fail with 403 AccessDenied, because the proxy reaches S3 through the VPC's gateway endpoint, which allows only the deployment's artifact bucket and reads of ECR's image-layer bucket; the config doesn't reject such a host.
 
+## The reconciler keeps failing
+
+**The reconciler alarm fired.** `ReconcilerFailingAlarm` in `Lgtmoose-Workflow` fires when the reconciler had no clean run for 3 intervals in a row (`reconcileIntervalMinutes`, so 90 minutes by default and 3 days at the longest). Until it's fixed, missed webhooks may not be caught, runs that a newer push stopped may not settle, and `SpendRiseAlarm` may not see a rise. Reviews that webhooks start still run.
+
+Open the log of the function whose name contains `ReconcileFunction`, and look at its last runs:
+
+1. **They end in a `reconciled` line with `ReconcileErrors` above 0.** The run finished, but something in it failed. The `reconcile:` lines before it say what: a repository or pull request that couldn't be checked, or, with several tenants, `reconcile: tenant pass failed` with the tenant. With several tenants the invocation itself succeeds.
+2. **`reconcile: runtime settings invalid`.** It names the sections of a stored setting that's no longer valid. Fix it with `lgtmoose settings set`, or remove it with `unset`. With one tenant the invocation fails too.
+3. **They stop with an error and no `reconciled` line.** It's usually the database, a secret or GitHub that the run couldn't reach.
+4. **`Task timed out`.** A run has 10 minutes. Lambda tries it again, twice at most.
+5. **There are no runs.** See whether the function's `Throttles` metric counts any (only one run goes at a time, and your account may be out of concurrency), and whether the `ReconcileSchedule` schedule in EventBridge Scheduler is still enabled.
+
+It clears by itself after the next clean run, and one clean run in 3 intervals keeps it quiet, so a brief GitHub error doesn't set it off. An error that comes back on every run, such as one repository that can't be read, keeps it on, and then a second problem doesn't notify again. It's quiet for the first 3 intervals after it's created (at least an hour, at most 2 days). If you make `reconcileIntervalMinutes` much shorter, it can go off once until the first run on the new schedule.
+
+Docker compose has no alarm: look for `reconcile failed` in the runner's log, or `ReconcileErrors` above 0 in a `reconciled` line.
+
 ## Replies on LGTMoose's threads
 
 **The unlinked thread alarm fired.** `UnlinkedFindingThreadAlarm` in `Lgtmoose-Workflow` fires when someone replies on a review thread LGTMoose started and no finding is linked to that thread, even after LGTMoose tries to link findings saved without their comment's ID. Such replies can't be acted on, so a break in how findings record their comments shows up here. The conversation Lambda's `reply on our thread with no finding linked` warning names the repo, PR, comment and thread. Some causes are harmless and need nothing done:

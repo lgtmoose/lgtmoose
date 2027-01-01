@@ -273,6 +273,8 @@ export interface ConversationStore {
   setPaused(repo: string, number: number, by: string | undefined): Promise<void>;
   /** Whether a run posted for the PR at this head (it was reviewed). */
   reviewedHead(repo: string, number: number, headSha: string): Promise<boolean>;
+  /** The PR's last reviewed head, which an `override` decides again at; undefined with none. */
+  lastReviewedHead(repo: string, number: number): Promise<string | undefined>;
   /**
    * The PRs whose newest event had `sha` as their head (NIC-2114), forks' too. GitHub says
    * whether it still is. Optional: without it, a "Re-run" finds none.
@@ -1842,7 +1844,9 @@ async function run(context: Context, command: Command): Promise<Outcome> {
  * `override <check>` (NIC-1241): a failed or inconclusive named check no longer counts, while
  * its question and mode on the base branch stay the same. On a head that's already reviewed, it
  * asks for a claims-only run (NIC-1206), which decides again with the override, so the summary,
- * label and check run change there; otherwise the next review applies it. Same permission as
+ * label and check run change there; otherwise the next review applies it. On a head that was
+ * reviewed but isn't the last one reviewed (after a force-push back), nothing could decide again
+ * without a review nobody asked for: refused, and not recorded (NIC-2199). Same permission as
  * declining a blocking finding: write access, and the pull request's author only when
  * `decline.blocking_by` allows it. Not in a thread, and not on a closed PR.
  */
@@ -1935,6 +1939,15 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
       ok: false,
       reply: `\`${found.name}\` passed at ${short(pull.headSha)}, so there's nothing to override.`,
     };
+  }
+  if (await context.deps.store.reviewedHead(repo, prNumber, pull.headSha)) {
+    const last = await context.deps.store.lastReviewedHead(repo, prNumber);
+    if (last !== pull.headSha) {
+      return {
+        ok: false,
+        reply: `Not overridden: ${short(pull.headSha)} was reviewed before, but it isn't the last commit reviewed here${last === undefined ? "" : ` (${short(last)} is)`}, so there's no current decision to change. Comment \`@${context.slug} review\` first, then \`override\` again once that review has posted.`,
+      };
+    }
   }
   try {
     await store.saveOverride(
