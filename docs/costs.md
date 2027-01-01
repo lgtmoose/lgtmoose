@@ -15,7 +15,7 @@ These run whether or not anyone opens a PR. `profile` in `lgtmoose.config.ts` pi
 | Egress proxy (Fargate, ARM64, 0.25 vCPU, 512 MiB)                    | one task                                             | two tasks                                                            |
 | Interface VPC endpoints (ECR API, ECR Docker, Secrets Manager, Logs) | 4, in one AZ                                         | 4 in each of two AZs: 8                                              |
 | Log retention                                                        | a week (the credential audit log: 3 months)          | a month (the credential audit log: a year)                           |
-| Alarms                                                               | dead-letter queues, credentials and a rise in spend  | those, plus database CPU, free storage and failed reviews            |
+| Alarms                                                               | dead letters, credentials, reconciler, rise in spend | those, plus database CPU, free storage and failed reviews            |
 
 Also always there, but small: Secrets Manager secrets (one for the GitHub App, one for the webhook secret, the database's, and one per stored provider credential), the S3 artifact bucket, and CloudWatch logs.
 
@@ -35,7 +35,7 @@ Both profiles span two AZs, because an RDS subnet group needs two; `lean` puts i
 | Database storage (20 GiB gp3)                              | $0.115/GB-mo: $2.30                        | Multi-AZ, $0.23/GB-mo: $4.60              |
 | Egress proxy (Fargate ARM: $0.03238/vCPU-h, $0.00356/GB-h) | 1 task: $7.21                              | 2 tasks: $14.42                           |
 | Secrets Manager ($0.40 each; 4 with one stored provider)   | $1.60                                      | $1.60                                     |
-| CloudWatch alarms ($0.10 each, one stored provider)        | 5: $0.50                                   | 8: $0.80                                  |
+| CloudWatch alarms ($0.10 each, one stored provider)        | 6: $0.60                                   | 9: $0.90                                  |
 | **Fixed total**                                            | **about $63 a month**                      | **about $200 a month**                    |
 
 On top of the fixed total, and growing with use:
@@ -234,7 +234,7 @@ On AWS, `SpendRiseAlarm` in `Lgtmoose-Workflow` goes off when today's estimated 
 - **The average.** It's over the 7 UTC days before today, starting from the first of them with any spend. A day without spend after that counts as $0. A deployment with no spend in those 7 days has no average, so its limit is $50. An expensive day raises the limit for the 7 days after it: one $700 day in a week of small ones makes it about $300. If that was the only day so far, the average is $700, so the limit is $2,100 the next day and falls from there.
 - **How late it is.** Each reconciler run checks it: every 30 minutes by default, and as rarely as you set `reconcileIntervalMinutes`. So it can be late by that long, plus a few minutes for CloudWatch, after the runs that pass the limit settle. A run settles when its review is posted. One that a newer push stopped settles after 6 hours.
 - **How often it notifies.** Once, when the limit is passed. It clears at a later check within the limit, usually the first one after midnight UTC, so a rise that goes on for days can notify once a day. If an earlier day's runs settle late, they change the average, so it can clear and notify again on the same day.
-- **What it misses.** Spend that settles only after midnight UTC counts on the day before, which is no longer checked. A run that a newer push cut off settles 6 hours after it was prepared, so one prepared after 18:00 UTC never counts on a day that's checked. When the ledger can't be read, the reconciler logs `daily spend not read` and the alarm stays as it is.
+- **What it misses.** Spend that settles only after midnight UTC counts on the day before, which is no longer checked. A run that a newer push cut off settles 6 hours after it was prepared, so one prepared after 18:00 UTC never counts on a day that's checked. When the ledger can't be read, the reconciler logs `daily spend not read` and the alarm stays as it is. So it does while the reconciler fails before it checks, or doesn't run: [`ReconcilerFailingAlarm`](troubleshooting.md#the-reconciler-keeps-failing) goes off after 3 intervals of that.
 
 The amounts are in the reconciler's log, in its `daily spend` lines: `spentUsd`, `averageUsd` and `limitUsd`. The metric is `DailySpendRise` (namespace `LGTMoose`), today's spend as a percent of the limit. They're for whoever runs the deployment: no organization on a deployment with tenants sees them. A cap's alarm and this one can both notify on the same day, for different reasons.
 
