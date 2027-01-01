@@ -3,7 +3,7 @@ import { createServer, type AddressInfo } from "node:net";
 
 import Anthropic from "@anthropic-ai/sdk";
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ModelAccountError,
@@ -135,6 +135,7 @@ describe("createModel when the provider is busy", () => {
     await expect(send(apiError(429, "rate_limit_error"))).rejects.toBeInstanceOf(ModelBusyError);
     await expect(send(apiError(429, "rate_limit_error"))).rejects.toHaveProperty("status", 429);
     await expect(send(apiError(529, "overloaded_error"))).rejects.toBeInstanceOf(ModelBusyError);
+    await expect(send(apiError(503, "api_error"))).rejects.toBeInstanceOf(ModelBusyError);
   });
 
   it("reports a spending limit or a refused account as such, not as busy (NIC-2644)", async () => {
@@ -262,7 +263,7 @@ describe("createModel stopped while the provider is busy (NIC-2249)", () => {
     }
   });
 
-  it.each([429, 529])("reports a %s it was waiting to retry, and logs it", async (status) => {
+  it.each([429, 503, 529])("reports a %s it was waiting to retry, and logs it", async (status) => {
     const { error, logs, sent } = await stopAfter(1, [busy(status, { "retry-after": "30" })]);
     expect(sent).toBe(1);
     expect(error).toBeInstanceOf(ModelBusyError);
@@ -372,6 +373,32 @@ describe("createModel when the provider can't be reached (NIC-2601)", () => {
     const last = await sendAll([lost, lost, failed("UND_ERR_SOCKET")]);
     expect(last).not.toBeInstanceOf(ModelUnreachedError);
   }, 20_000);
+
+  it("says that the Bedrock client found no AWS credentials, and sends nothing (NIC-2692)", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const providerChainResolver = async () => async () => {
+      throw new Error("Could not load credentials from any providers: /run/secrets/x");
+    };
+    const settings = { awsRegion: "us-east-1", maxRetries: 0, fetch, providerChainResolver };
+    const logs: unknown[] = [];
+    const model = createModel(
+      new AnthropicBedrockMantle(settings),
+      { model: "m", maxTokens: 100, effort: "low" },
+      (...log) => logs.push(log),
+    );
+    const { signal } = new AbortController();
+    await expect(model.send(request, { signal, onText: () => {} })).rejects.toMatchObject({
+      name: "ModelUnreachedError",
+      noCredentials: true,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(logs).toEqual([
+      [
+        "coworker: the model call failed",
+        { error: "APIConnectionError", reason: "no AWS credentials found" },
+      ],
+    ]);
+  });
 
   it("says so for a real port nothing listens on", async () => {
     const server = createServer().listen(0, "127.0.0.1");

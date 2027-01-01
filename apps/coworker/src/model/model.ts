@@ -58,17 +58,18 @@ export function createClient(provider: ModelProvider, maxRetries = 2): MessagesC
  * - Thinking is adaptive, at `effort`. The model's messages go back to the loop unchanged.
  * - Text streams to `onText` as it arrives; the call resolves with the whole message.
  * - A failed call, other than one stopped by `signal`, is logged with its status and error type.
- * - A call stopped by `signal` while the client waits to retry a 429 or 529 is one too: no request
+ * - A call stopped by `signal` while the client waits to retry a 429, 503 or 529 is one too: no request
  *   was running, so it is logged and throws `ModelBusyError` (NIC-2249), without a status when an
  *   earlier attempt got no answer, as that one may have been billed.
- * - A request the provider still rate-limits (429) or finds overloaded (529, or an
+ * - A request the provider still rate-limits (429) or has no capacity for (503, 529, or an
  *   `overloaded_error` in the stream) after the client's retries throws `ModelBusyError`; other
  *   errors are thrown as they are. Either has a numeric `status` only when the provider answered
  *   the request with that HTTP status and no stream.
  * - A request the provider refuses for the team's account, key or model, a spending limit it has
  *   reached included, throws `ModelAccountError` (NIC-2644).
  * - A request whose last attempt couldn't connect, and of which no other attempt went unanswered,
- *   throws `ModelUnreachedError`: it can't have been billed (NIC-2601).
+ *   throws `ModelUnreachedError`: it can't have been billed (NIC-2601). So does one that
+ *   couldn't be signed, as no AWS credentials were found, which the error and the log say (NIC-2692).
  */
 export function createModel(
   client: MessagesClient,
@@ -84,6 +85,8 @@ export function createModel(
       let unanswered = false;
       // Whether the last attempt never reached the provider.
       let unreached = false;
+      // Whether that was because the Bedrock client found no AWS credentials.
+      let noCredentials = false;
       const stream = client.messages.stream(
         {
           model: settings.model,
@@ -102,7 +105,8 @@ export function createModel(
               refused = undefined;
               unreached = false;
               const response = await next(attempt).catch((error: unknown) => {
-                if (neverConnected(error)) unreached = true;
+                noCredentials = foundNoCredentials(error);
+                if (noCredentials || neverConnected(error)) unreached = true;
                 else unanswered = true;
                 throw error;
               });
@@ -147,9 +151,15 @@ export function createModel(
         }
         // Logged with its status and type, never its message, so a revoked key or a refused
         // request can be told apart in the worker's log (NIC-1678). A stop or time cap isn't.
-        if (!signal.aborted) log("coworker: the model call failed", errorKind(error));
+        if (!signal.aborted) {
+          const reason = noCredentials ? { reason: "no AWS credentials found" } : {};
+          log("coworker: the model call failed", { ...errorKind(error), ...reason });
+        }
         if (unreached && !unanswered) {
-          throw new ModelUnreachedError("The model provider can't be reached.", { cause: error });
+          const message = noCredentials
+            ? "The worker found no AWS credentials."
+            : "The model provider can't be reached.";
+          throw new ModelUnreachedError(message, { cause: error }, noCredentials);
         }
         const refusal = accountRefusal(error);
         if (refusal !== undefined) {
@@ -206,7 +216,8 @@ function accountRefusal(
   return reason === undefined ? undefined : { status, reason };
 }
 
-const BUSY_STATUSES = new Set([429, 529]);
+/** Bedrock answers 503, too, when it has no capacity (NIC-2691). */
+const BUSY_STATUSES = new Set([429, 503, 529]);
 const BUSY_TYPES = new Set(["rate_limit_error", "overloaded_error"]);
 
 /**
@@ -220,6 +231,14 @@ function isBusy(error: unknown): boolean {
     (typeof status === "number" && BUSY_STATUSES.has(status)) ||
     (typeof type === "string" && BUSY_TYPES.has(type))
   );
+}
+
+/**
+ * Whether the Bedrock client found no credentials to sign the request with, so nothing was sent. Only
+ * its message tells this from a request that got no answer.
+ */
+function foundNoCredentials(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith("Failed to resolve AWS credentials");
 }
 
 /**

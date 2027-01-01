@@ -761,6 +761,14 @@ describe("runTurn", () => {
     expect(statusNotice(outcome)).toContain("An admin needs to check my model account");
   });
 
+  it("says that an admin must check the account when there were no credentials (NIC-2692)", async () => {
+    const error = new ModelUnreachedError("The worker found no AWS credentials.", {}, true);
+    const outcome = await runTurn(
+      turn({ model: { send: () => Promise.reject(error) }, gateway: gateway().gw }),
+    );
+    expect(outcome).toMatchObject({ status: { account: true }, unansweredUsd: 0 });
+  });
+
   it("reports a busy provider as busy, with its own notice", async () => {
     const { gw } = gateway();
     const outcome = await runTurn(
