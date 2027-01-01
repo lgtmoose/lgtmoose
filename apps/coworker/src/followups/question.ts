@@ -23,8 +23,6 @@ export const QUESTION_MIN_AGE_MS = 120 * MINUTE_MS;
 export const QUESTION_MAX_AGE_MS = 24 * 60 * MINUTE_MS;
 /** Someone else's message in the channel this soon after a question may be its answer. */
 export const ANSWER_WINDOW_MS = 30 * MINUTE_MS;
-/** How many of a channel's messages are read, the latest first. */
-export const MESSAGES_READ = 200;
 /** The subtypes of a message a person wrote. Any other is a notice, such as someone joining. */
 const WRITTEN_SUBTYPES: readonly unknown[] = [
   undefined,
@@ -44,7 +42,7 @@ const CJK = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/gu;
  */
 const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|$)/;
 /**
- * The unanswered questions in a channel's messages, oldest first (NIC-1982). Plain
+ * The unanswered questions in a channel's messages since `readFrom`, oldest first (NIC-1982). Plain
  * rules and no model: a person's message that holds a question, has waited two hours to a day,
  * and that no one has replied to, reacted to or spoken after for half an hour. Questions that one
  * person asks within half an hour count as one (NIC-2679): the first is picked, and none when one of
@@ -54,6 +52,7 @@ const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|$)/;
 export function unansweredQuestions(
   messages: readonly ChannelMessage[],
   now: Date,
+  readFrom = new Date(now.getTime() - QUESTION_MAX_AGE_MS),
 ): OpenQuestion[] {
   const people = messages.flatMap((message) => {
     const { ts, user } = message;
@@ -73,30 +72,22 @@ export function unansweredQuestions(
   const mentions = ({ text }: Said) => /<@|<!subteam/.test(text);
   const pickable = (said: Said) =>
     said.message.subtype === undefined && !mentions(said) && asks(said.text);
-  // A question asked before the first message read wouldn't be seen.
-  const readFrom =
-    messages.length < MESSAGES_READ
-      ? now.getTime() - QUESTION_MAX_AGE_MS
-      : Math.min(...messages.map(({ ts }) => Number(ts) * 1000));
   return people
     .filter((question) => {
       const own = people.filter(({ user }) => user === question.user);
       return (
         now.getTime() - question.at >= QUESTION_MIN_AGE_MS &&
-        question.at - ANSWER_WINDOW_MS >= readFrom &&
+        // An earlier question of theirs would be among the messages read.
+        question.at - ANSWER_WINDOW_MS >= readFrom.getTime() &&
         pickable(question) &&
         !maybeAnswered(question) &&
         !own.some(
-          (other) =>
-            soonAfter(question, other) &&
-            asks(other.text, 1) &&
-            (mentions(other) || maybeAnswered(other)),
+          (other) => soonAfter(question, other) && asks(other.text, 1) && maybeAnswered(other),
         ) &&
         !own.some(
           (other) =>
             soonAfter(other, question) &&
-            asks(other.text) &&
-            (pickable(other) || maybeAnswered(other)),
+            (pickable(other) || (asks(other.text, 1) && maybeAnswered(other))),
         )
       );
     })
