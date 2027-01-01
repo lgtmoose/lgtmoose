@@ -339,7 +339,7 @@ function reviewState(run: Run): { says: string; label: string; href: string } {
         href: CONTRIBUTORS,
       };
     default:
-      return { says: "its latest run failed", ...ask };
+      return { says: "a run failed", ...ask };
   }
 }
 

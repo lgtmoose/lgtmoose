@@ -227,7 +227,7 @@ describe("the Overview", () => {
       "bob, cy and 1 more: credentials that stopped working. Only they can store new ones. -> /contributors",
       "1 pull request waits until its author stores credentials. -> /contributors",
       "acme/api#7 has 2 blocking findings. -> /findings?repo=acme%2Fapi&pr=7",
-      "acme/api#8: its latest run failed. -> https://github.com/acme/api/pull/8",
+      "acme/api#8: a run failed. -> https://github.com/acme/api/pull/8",
       "Your codex credentials expire on DATE. -> /contributors",
       "eve's claude credentials expire on DATE. Only they can store new ones. -> /contributors",
       "2 learnings wait for approval. -> /learnings",
@@ -259,7 +259,7 @@ describe("the Overview", () => {
     });
     show();
     const [seven, web, four] = [
-      "acme/api#7 has 1 blocking finding, and its latest run failed. -> /findings?repo=acme%2Fapi&pr=7",
+      "acme/api#7 has 1 blocking finding, and a run failed. -> /findings?repo=acme%2Fapi&pr=7",
       "acme/web#7 has 1 blocking finding. -> /findings?repo=acme%2Fweb&pr=7",
       "acme/api#4: its review waits for CI. -> https://github.com/acme/api/pull/4/checks",
     ];
@@ -379,7 +379,7 @@ describe("the Overview", () => {
     stubAll({ ...CALM, "GET /api/runs": { body: { runs } } });
     show();
     expect(await lines()).toEqual([
-      "acme/api#8: its latest run failed.",
+      "acme/api#8: a run failed.",
       "acme/api#7: its review waits until someone asks for it.",
     ]);
   });
