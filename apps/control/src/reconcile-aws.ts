@@ -28,6 +28,7 @@ import {
   exists,
   inArray,
   isNotNull,
+  isNull,
   lt,
   ne,
   notInArray,
@@ -484,6 +485,36 @@ export function drizzleReconcileStore(
           )
           .returning({ id: pullRequests.id });
         return marked.length;
+      });
+    },
+    async clearClosed(repo, open) {
+      if (open.length === 0) return 0;
+      const listed = JSON.stringify(
+        open.map(({ number, updatedAt }) => ({ number, updated_at: updatedAt })),
+      );
+      return withTenant(db, tenantId, async (tx) => {
+        const cleared = await tx
+          .update(pullRequestDispatches)
+          .set({ closedAt: null, updatedAt: now() })
+          .from(
+            sql`json_to_recordset(${listed}::json) as listed(number int, updated_at timestamptz)`,
+          )
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, repo.toLowerCase()),
+              sql`${pullRequestDispatches.number} = listed.number`,
+              // Both are GitHub's times for the PR, so no clock of ours is compared. Closing a PR
+              // updates it: one closed since the list was read has a later time than it's listed
+              // with. In the same second it can't be told, and the close stays.
+              sql`${pullRequestDispatches.closedAt} < listed.updated_at`,
+              // The dispatcher starts nothing for a closed PR's CI. Cleared, a wait left from
+              // before the close would start a review.
+              isNull(pullRequestDispatches.checksWaitSha),
+            ),
+          )
+          .returning({ number: pullRequestDispatches.number });
+        return cleared.length;
       });
     },
     async credentialsRequeued(runId) {

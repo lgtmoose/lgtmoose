@@ -266,6 +266,16 @@ export interface ReconcileStore {
     repo: string,
     which: { numbers: readonly number[] } | { except: readonly number[] },
   ): Promise<number>;
+  /**
+   * Clears the dispatcher's `closed_at` for those of `open` (the repository's PRs GitHub lists as
+   * open) it still has as closed, and returns how many. Only a PR GitHub updated after that close
+   * (`updatedAt`), so a close since the list was read stays, and only one not waiting for CI.
+   * Optional: without it, a PR whose reopening started nothing stays recorded closed.
+   */
+  clearClosed?(
+    repo: string,
+    open: readonly Pick<OpenPull, "number" | "updatedAt">[],
+  ): Promise<number>;
 }
 
 /** A PR turned away for its author's credentials (the access gate). */
@@ -564,6 +574,7 @@ async function reconcileRepo(
   // read or written row by row.
   await recordClosedOutOfReview(deps, github, counts, repo, open);
   if (open.length === 0) return;
+  await recordReopened(deps, counts, repo, open);
   // Only the open ones, the drafts and skip-labelled ones included, to record them.
   const recorded = await deps.store.pullRequests(
     repo,
@@ -718,6 +729,29 @@ async function recordClosedOutOfReview(
   } catch (error) {
     counts.errors += 1;
     deps.log("reconcile: closed PRs not recorded out of review", { repo, error: reason(error) });
+  }
+}
+
+/**
+ * Clears the close recorded for a PR GitHub lists as open. The dispatcher clears it on the PR's next
+ * event that starts something, and a draft's or a skip-labelled PR's reopening is none, nor is one
+ * whose webhook was lost. Nothing else of the dispatcher's record changes, its event time included,
+ * and nothing is queued. The PRs that aren't listed are left as they are, so a list cut short clears
+ * too few, never too many. A write that fails is counted and logged; the next sweep tries again.
+ */
+async function recordReopened(
+  deps: ReconcileDeps,
+  counts: ReconcileCounts,
+  repo: string,
+  open: readonly OpenPull[],
+): Promise<void> {
+  try {
+    const cleared = (await deps.store.clearClosed?.(repo, open)) ?? 0;
+    if (cleared > 0)
+      deps.log("reconcile: reopened PRs no longer recorded closed", { repo, cleared });
+  } catch (error) {
+    counts.errors += 1;
+    deps.log("reconcile: reopened PRs still recorded closed", { repo, error: reason(error) });
   }
 }
 
