@@ -17,6 +17,7 @@ import {
   type PromptFinding,
   type RunDecision,
 } from "./agent-findings.js";
+import { decisionMeaning } from "./agent-markdown.js";
 import { blockerText } from "./finding-blocker.js";
 
 const finding = (over: Partial<AgentFinding> = {}): AgentFinding => ({
@@ -468,11 +469,11 @@ describe("why a decision held (NIC-1145)", () => {
     expect(off.decision).toBe("approve");
     const text = markdown(off);
     expect(text).toContain(
-      "Nothing holds it up, but approving is turned off for this repository (gate.approve: false), so it posts a comment instead of approving.",
+      "LGTMoose has nothing left to ask for at that commit, but approving is turned off for this repository (gate.approve: false), so it posts a comment instead of approving.",
     );
-    expect(text).not.toContain("It approves");
+    expect(text).not.toContain("Nits never block");
     expect(markdown(fromDecide(["nit"]))).toContain(
-      "It approves: nothing holds the pull request up.",
+      "LGTMoose has nothing left to ask for at that commit. Nits never block.",
     );
   });
 
@@ -542,13 +543,43 @@ describe("why a decision held (NIC-1145)", () => {
       nits: undefined,
       holds: undefined,
     });
-    expect(old).toContain("It holds back approval; this older run didn't record why.");
+    expect(old).toContain("It holds back approval for a reason that isn't known here");
     expect(old).not.toContain("should-fix");
-    expect(markdown({ ...base, holds: undefined })).toContain("this older run didn't record why");
-    // An older approval may have posted a comment (approving off): it says only that nothing holds.
+    expect(markdown({ ...base, holds: undefined })).toContain("an older run didn't record it");
+    // An older approval may have posted a comment (approving off): it says neither.
     const oldApprove = markdown({ ...base, decision: "approve", holds: undefined });
-    expect(oldApprove).toContain("Nothing holds the pull request up.");
-    expect(oldApprove).not.toContain("It approves");
+    expect(oldApprove).toContain("LGTMoose has nothing left to ask for at that commit.");
+    expect(oldApprove).not.toContain("approving");
+    const oldRequest = markdown({ ...base, decision: "request_changes", holds: undefined });
+    expect(oldRequest).toContain("every blocking finding must be fixed");
+    expect(oldRequest).toContain("Whether anything else holds approval isn't known here");
+  });
+
+  it("says there's another reason for a hold it doesn't know, whatever was decided", () => {
+    const other = "There's another reason approval is held, which isn't known here";
+    const holds = ["a_newer_hold"] as unknown as RunDecision["holds"];
+    for (const outcome of ["approve", "comment", "request_changes"] as const) {
+      const lines = decisionMeaning({ ...base, decision: outcome, holds }, []);
+      expect(lines.join("\n")).toContain(other);
+      expect(lines.join("\n")).not.toContain("nothing left to ask for");
+    }
+    // Nothing recorded explains it: still never nothing.
+    expect(decisionMeaning({ ...base, holds: [] }, []).join()).toContain(other);
+  });
+
+  it("doesn't say there's nothing left once a blocking finding was raised after an approval", () => {
+    const approved: RunDecision = { ...base, decision: "approve", holds: [] };
+    const raised = { severity: "blocking", source: "verify", status: "open" } as const;
+    expect(decisionMeaning(approved, [raised])).toEqual([
+      "It had nothing to ask for at that commit, but a blocking finding has been raised since: it must be fixed, or declined.",
+    ]);
+    for (const listed of [
+      { ...raised, status: "outdated" },
+      { ...raised, source: "human" },
+      { ...raised, severity: "nit" },
+    ] as const) {
+      expect(decisionMeaning(approved, [listed]).join()).toContain("nothing left to ask for");
+    }
   });
 
   it("notes counts beyond the open findings listed, and only then", () => {

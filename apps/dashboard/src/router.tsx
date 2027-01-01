@@ -31,6 +31,7 @@ import { ContributorsPage, loadContributors } from "./views/contributors.js";
 import { Findings, loadFindings } from "./views/findings.js";
 import { Learnings, loadLearnings } from "./views/learnings.js";
 import { loadOverview, Overview } from "./views/overview.js";
+import { loadPullRequestRuns } from "./views/pull-request.js";
 import { loadRepos, Repos } from "./views/repos.js";
 import { loadRuns, Runs } from "./views/runs.js";
 import { loadSettings, SettingsPage } from "./views/settings.js";
@@ -66,16 +67,23 @@ async function loadPage(
       return <Overview loads={loadOverview()} owner={owner} />;
     case "welcome":
       return <WelcomePage state={await loadWelcome()} />;
-    case "findings":
+    case "findings": {
+      const { repo, pr } = route;
+      const [reply, runs] = await Promise.all([
+        loadFindings(repo, pr),
+        repo === undefined || pr === undefined ? undefined : loadPullRequestRuns(repo, pr),
+      ]);
       return (
         <Findings
           repo={route.repo}
           pr={route.pr}
           login={me.login}
           multiTenant={me.multiTenant === true}
-          reply={await loadFindings(route.repo, route.pr)}
+          reply={reply}
+          {...(runs === undefined ? {} : { runs })}
         />
       );
+    }
     case "runs":
       return <Runs repo={route.repo} pr={route.pr} {...await loadRuns(route.repo, route.pr)} />;
     case "learnings":

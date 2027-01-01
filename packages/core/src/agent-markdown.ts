@@ -197,7 +197,7 @@ export function decisionLine(decision: RunDecision | undefined): string {
 }
 
 /** What a hold that kept a run from approving means, for the holds that do (not approve-off). */
-const HOLD_MEANING: Record<Exclude<RunHold, "approve_disabled">, string> = {
+const HOLD_MEANING: Readonly<Record<Exclude<RunHold, "approve_disabled">, string>> = {
   incomplete:
     "Approval is held: the review didn't finish (some files weren't reviewed), so it can't approve until a review does. Comment `review` to finish it, not `full review`.",
   prompt_injection:
@@ -214,24 +214,51 @@ const HOLD_MEANING: Record<Exclude<RunHold, "approve_disabled">, string> = {
 const FULL_REVIEW_LAST =
   "After you push a fix, `review` reads only the changes. Don't ask for a `full review` while anything else holds approval; a large pull request needs one, last.";
 
+/** Said of a hold this version has no words for, so that it's never left out. */
+const OTHER_HOLD =
+  "There's another reason approval is held, which isn't known here: see the review on GitHub.";
+
+const NOTHING_LEFT = "LGTMoose has nothing left to ask for at that commit";
+
 /**
- * What the decision means for a coding agent: only what the run recorded. Its holds first (a run
+ * What the decision means, and so what to do next, one sentence or more for each reason: the
+ * dashboard's pull request page and the markdown for a coding agent both say it. `listed` is the
+ * open findings shown with it. Only what the run recorded. Its holds first (a run
  * that didn't finish, a possible prompt injection), then the findings it counted. `decide` names
  * approving turned off (`approve_disabled`) on every decision of such a repository, but it only
  * changes an approval, which then posts a comment: so it's said with `approve` alone. A run from
- * before holds and counts were kept says only what its outcome was.
+ * before holds and counts were kept says only what its outcome was; the API leaves the holds out
+ * too when it can't read one. Never empty.
  */
-function decisionMeaning(decision: RunDecision): string[] {
+export function decisionMeaning(
+  decision: RunDecision,
+  listed: readonly Pick<AgentFinding, "severity" | "source" | "status">[],
+): string[] {
   const { holds, blocking, shouldFix } = decision;
   const requested =
     "It requests changes: every blocking finding must be fixed, or declined, before it can approve.";
+  // An approval counted no blocking finding: one open now came later, from a verify run, say.
+  const raisedSince =
+    decision.decision === "approve" &&
+    listed.some(
+      (finding) =>
+        finding.severity === "blocking" && finding.status !== "outdated" && isOwnFinding(finding),
+    )
+      ? "It had nothing to ask for at that commit, but a blocking finding has been raised since: it must be fixed, or declined."
+      : undefined;
+  if (raisedSince !== undefined) return [raisedSince];
   if (holds === undefined || blocking === undefined || shouldFix === undefined) {
-    if (decision.decision === "request_changes") return [requested];
-    // Whether it posted an approval or (approving off) a comment isn't known for an older run.
-    if (decision.decision === "approve") {
-      return ["Nothing holds the pull request up. Nits never block."];
+    if (decision.decision === "request_changes") {
+      return [
+        requested,
+        "Whether anything else holds approval isn't known here: see the review on GitHub.",
+      ];
     }
-    return ["It holds back approval; this older run didn't record why."];
+    // Whether it posted an approval or (approving off) a comment isn't known for an older run.
+    if (decision.decision === "approve") return [`${NOTHING_LEFT}. Nits never block.`];
+    return [
+      "It holds back approval for a reason that isn't known here (an older run didn't record it): see the review on GitHub.",
+    ];
   }
   const lines: string[] = [];
   if (holds.includes("incomplete")) lines.push(HOLD_MEANING.incomplete);
@@ -239,6 +266,10 @@ function decisionMeaning(decision: RunDecision): string[] {
   if (holds.includes("draft")) lines.push(HOLD_MEANING.draft);
   if (holds.includes("full_review_required")) lines.push(HOLD_MEANING.full_review_required);
   if (holds.includes("human_approval_required")) lines.push(HOLD_MEANING.human_approval_required);
+  const other = holds.some(
+    (hold) => hold !== "approve_disabled" && !Object.hasOwn(HOLD_MEANING, hold),
+  );
+  if (other) lines.push(OTHER_HOLD);
   if (decision.decision === "request_changes") {
     // Without a blocking finding, only `gate.fail_on: should_fix` requests changes (NIC-2364).
     lines.push(
@@ -252,14 +283,14 @@ function decisionMeaning(decision: RunDecision): string[] {
       "It holds back approval: no finding blocks, but the should-fix findings must be fixed, or declined, before it can approve.",
       FULL_REVIEW_LAST,
     );
-  } else if (decision.decision === "approve") {
+  } else if (decision.decision === "approve" && !other) {
     lines.push(
       holds.includes("approve_disabled")
-        ? "Nothing holds it up, but approving is turned off for this repository (gate.approve: false), so it posts a comment instead of approving."
-        : "It approves: nothing holds the pull request up. Nits never block.",
+        ? `${NOTHING_LEFT}, but approving is turned off for this repository (gate.approve: false), so it posts a comment instead of approving.`
+        : `${NOTHING_LEFT}. Nits never block.`,
     );
   }
-  return lines;
+  return lines.length === 0 ? [OTHER_HOLD] : lines;
 }
 
 /**
@@ -405,7 +436,7 @@ export function agentFindingsMarkdown(input: {
   if ("decision" in input) {
     lines.push(decisionLine(input.decision), "");
     if (input.decision !== undefined) {
-      for (const line of decisionMeaning(input.decision)) lines.push(line, "");
+      for (const line of decisionMeaning(input.decision, findings)) lines.push(line, "");
       const note = countsNote(input.decision, findings);
       if (note !== undefined) lines.push(note, "");
     }

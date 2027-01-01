@@ -90,7 +90,7 @@ function useRepositories(rows: readonly { repo: string }[], repo: string | undef
 const MINUTE_MS = 60_000;
 
 /** Renders the list again each minute, so its dates stay true, and at once when a hidden tab shows. */
-function useFreshDates(): void {
+export function useFreshDates(): void {
   const [, tick] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     let timer: number | undefined;
