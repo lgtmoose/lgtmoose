@@ -32,12 +32,18 @@ describe("what Go to finds", () => {
   const pull = (repo: string, number: number) =>
     `/findings?repo=${encodeURIComponent(repo)}&pr=${number}`;
 
-  it("lists the menu's pages, then the repositories, before anything is typed", () => {
+  it("lists the latest five pull requests, the menu's pages, then the repositories, before anything is typed", () => {
     const found = placesFor("", menu, SEARCHED, undefined);
     expect(found.map(({ label, places }) => [label, places.length])).toEqual([
+      ["Latest pull requests", 2],
       ["Pages", 8],
       ["Repositories", 3],
     ]);
+    const pulls = [9, 8, 8, 7, 6, 5, 4].map((number) => ({ repo: "acme/api", number }));
+    const [latest] = placesFor("", menu, { repos: [], pulls }, undefined);
+    expect(latest?.places.map(({ label }) => label)).toEqual(
+      [9, 8, 7, 6, 5].map((number) => `acme/api#${number}`),
+    );
     // Only an owner has Settings, here as in the menu.
     expect(hrefs("settings")).toEqual([]);
   });
@@ -47,8 +53,31 @@ describe("what Go to finds", () => {
     expect(find("storefront").map(({ label }) => label)).toEqual([
       "acme/storefront",
       "acme/old-storefront",
+      "acme/storefront#418",
     ]);
     expect(hrefs("front old")).toEqual(["/repos?repo=acme%2Fold-storefront"]);
+  });
+
+  it("finds a repository's latest three pull requests by its name, after the repository", () => {
+    const of = (repo: string, ...numbers: number[]) => numbers.map((number) => ({ repo, number }));
+    const pulls = [...of("acme/storefront", 9, 8, 9, 7, 6), ...of("acme/api", 5)];
+    const labels = (text: string) => find(text, { ...SEARCHED, pulls }).map(({ label }) => label);
+    expect(labels("acme/sto")).toEqual([
+      "acme/storefront",
+      "acme/storefront#9",
+      "acme/storefront#8",
+      "acme/storefront#7",
+    ]);
+    // Three of each, when a name finds several.
+    expect(labels("acme").slice(3)).toEqual([
+      "acme/storefront#9",
+      "acme/storefront#8",
+      "acme/storefront#7",
+      "acme/api#5",
+    ]);
+    // Once each, when the number in a name is a pull request's too.
+    const named: Searched = { repos: ["acme/app 7"], pulls: of("acme/app 7", 7) };
+    expect(find("7", named).map(({ label }) => label)).toEqual(["acme/app 7#7", "acme/app 7"]);
   });
 
   it("finds a pull request by its number, its repository's name, or its whole name", () => {
@@ -240,6 +269,44 @@ describe("Go to", () => {
     fireEvent.click(usage());
     await waitFor(closed);
     expect(window.location.pathname).toBe("/acceptance");
+  });
+
+  it("waits for the latest pull requests, and keeps what was chosen while they load", async () => {
+    const runs = [{ repo: "acme/storefront", number: 418 }];
+    const { button } = await start({ "GET /api/runs": { body: { runs } } });
+    let come = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      come = resolve;
+    });
+    const answer = window.fetch;
+    vi.stubGlobal("fetch", async (path: string) => {
+      if (path === "/api/runs") await held;
+      return answer(path);
+    });
+    fireEvent.click(button);
+    expect(screen.getByText("Loading pull requests…")).toBeTruthy();
+    // Nothing is chosen yet, so Enter can't open the wrong place.
+    expect(active()).toBeUndefined();
+    press("Enter");
+    expect(field()).toBeTruthy();
+    press("ArrowDown");
+    expect(active()).toBe("Overview");
+    come();
+    await screen.findByRole("option", { name: "acme/storefront#418" });
+    expect(active()).toBe("Overview");
+    press("ArrowUp");
+    expect(active()).toBe("acme/storefront#418");
+  });
+
+  it("shows how many it found once something is typed, and tells a screen reader always", async () => {
+    await start();
+    press("k", { ctrlKey: true });
+    const status = await screen.findByText("11 results.");
+    expect(status.className).toBe("sr-only");
+    expect(status.getAttribute("role")).toBe("status");
+    expect(screen.getByText("No pull requests yet.")).toBeTruthy();
+    type("sto");
+    expect(screen.getByText("2 results.").className).toBe("go-to__status");
   });
 
   it("asks for repositories and runs only once it's opened, and once", async () => {

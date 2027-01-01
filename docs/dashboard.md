@@ -25,7 +25,7 @@ The menu on the left groups the pages:
 
 The button beside the logo collapses the menu to icons, and this browser remembers it. On a narrow screen the menu opens from the button in the top bar. If you're in several organizations, switch between them at the top of the menu. The page stays, with its filters except the repository and pull request. Your account, at the bottom, has the theme (the system's, light or dark) and **Sign out**.
 
-**Go to…** in the menu, or the search button in the top bar on a narrow screen, finds a page, a repository or a pull request as you type. **Ctrl+K** opens it too, or **Cmd+K** on a Mac. The arrow keys choose a result, Enter opens it and Escape closes. For a pull request, type:
+**Go to…** in the menu, or the search button in the top bar on a narrow screen, finds a page, a repository or a pull request as you type. Before you type, it lists the pull requests of the latest runs, five at most, then the pages and the repositories. A repository's name also finds its latest pull requests, three at most. **Ctrl+K** opens it too, or **Cmd+K** on a Mac. The arrow keys choose a result, Enter opens it and Escape closes. For a pull request, type:
 
 - its repository's name, or part of it, and its number: `storefront 418` or `acme/storefront#418`;
 - its number alone, which finds it in the repository you're looking at and among the latest 100 runs;

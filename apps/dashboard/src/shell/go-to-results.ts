@@ -15,6 +15,8 @@ export interface PlaceGroup {
   places: Place[];
   /** How many more match than are listed. */
   more: number;
+  /** The group that's listed even when it's empty, so it keeps its place while it loads. */
+  latest?: boolean;
 }
 
 type PullRequestName = { repo: string; number: number };
@@ -28,6 +30,10 @@ export interface Searched {
 
 /** How many a group lists. */
 const SHOWN = 8;
+/** How many of the latest pull requests are listed before anything is typed (app.css too). */
+const LATEST = 5;
+/** And for each repository found by its name. */
+const LATEST_EACH = 3;
 
 const PULL_LINK =
   /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d{1,10})(?:[/?#]\S*)?$/i;
@@ -79,7 +85,41 @@ function pullsNamed(
   return matches.map((repo) => ({ repo, number }));
 }
 
-/** Where the text can go: pull requests it names, then pages, then repositories. */
+const keyOf = ({ repo, number }: PullRequestName): string => `${repo}#${number}`;
+
+const pullPlace = (pull: PullRequestName): Place => ({
+  key: `pull:${keyOf(pull)}`,
+  label: keyOf(pull),
+  href: routePath({ page: "findings", repo: pull.repo, pr: pull.number }),
+  icon: "pull",
+});
+
+/** The pull requests of the latest runs, each once, newest first. */
+function latestPulls(searched: Searched | undefined): PullRequestName[] {
+  return [...new Map((searched?.pulls ?? []).map((pull) => [keyOf(pull), pull])).values()];
+}
+
+/** The latest pull requests of the repositories found, without those already listed. */
+function pullsOf(
+  repos: readonly string[],
+  searched: Searched | undefined,
+  listed: readonly PullRequestName[],
+): PullRequestName[] {
+  const left = new Map(repos.map((repo) => [repo.toLowerCase(), LATEST_EACH]));
+  const named = new Set(listed.map(keyOf));
+  return latestPulls(searched).filter((pull) => {
+    const repo = pull.repo.toLowerCase();
+    const room = left.get(repo) ?? 0;
+    if (room === 0 || named.has(keyOf(pull))) return false;
+    left.set(repo, room - 1);
+    return true;
+  });
+}
+
+/**
+ * Where the text can go: pull requests it names, pages, repositories, then those repositories'
+ * latest pull requests. Before anything is typed: the latest pull requests, then the rest.
+ */
 export function placesFor(
   typed: string,
   menu: readonly NavGroup[],
@@ -98,35 +138,36 @@ export function placesFor(
     words,
     (item) => item.label,
   );
-  return [
-    group(
-      "Pull requests",
-      pullsNamed(text, searched, current).map(({ repo, number }) => ({
-        key: `pull:${repo}#${number}`,
-        label: `${repo}#${number}`,
-        href: routePath({ page: "findings", repo, pr: number }),
-        icon: "pull",
-      })),
-    ),
-    // The whole menu, always: it's short.
-    {
-      label: "Pages",
-      places: pages.map(({ key, label, href, icon }) => ({
-        key: `page:${key}`,
-        label,
-        href,
-        icon,
-      })),
-      more: 0,
-    },
-    group(
-      "Repositories",
-      matching(searched?.repos ?? [], words, (repo) => repo).map((repo) => ({
-        key: `repo:${repo}`,
-        label: repo,
-        href: routePath({ page: "repos", repo }),
-        icon: "repos",
-      })),
-    ),
-  ].filter(({ places }) => places.length > 0);
+  const repos = matching(searched?.repos ?? [], words, (repo) => repo);
+  const named = pullsNamed(text, searched, current);
+  // The whole menu, always: it's short.
+  const pageGroup: PlaceGroup = {
+    label: "Pages",
+    places: pages.map(({ key, label, href, icon }) => ({ key: `page:${key}`, label, href, icon })),
+    more: 0,
+  };
+  const repoGroup = group(
+    "Repositories",
+    repos.map((repo) => ({
+      key: `repo:${repo}`,
+      label: repo,
+      href: routePath({ page: "repos", repo }),
+      icon: "repos",
+    })),
+  );
+  const latest = (pulls: readonly PullRequestName[], most: number): PlaceGroup => ({
+    label: "Latest pull requests",
+    places: pulls.slice(0, most).map(pullPlace),
+    more: 0,
+  });
+  const found =
+    text === ""
+      ? [{ ...latest(latestPulls(searched), LATEST), latest: true }, pageGroup, repoGroup]
+      : [
+          group("Pull requests", named.map(pullPlace)),
+          pageGroup,
+          repoGroup,
+          latest(pullsOf(repos, searched, named), SHOWN),
+        ];
+  return found.filter((one) => one.places.length > 0 || one.latest === true);
 }

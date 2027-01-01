@@ -101,6 +101,13 @@ function statusOf(groups: readonly PlaceGroup[], loaded: Loaded | undefined): st
   return `${results}.${more}${failed}`;
 }
 
+/** In place of the latest pull requests: why there are none. A screen reader has the status line. */
+function emptyNote(loaded: Loaded | undefined): string {
+  if (loaded === undefined) return "Loading pull requests…";
+  if ("error" in loaded) return `Couldn't load repositories and pull requests: ${loaded.error}`;
+  return "No pull requests yet.";
+}
+
 /** The field and the places it finds. Mounted as Go to opens, so each time starts empty. */
 function Search({
   menu,
@@ -117,12 +124,18 @@ function Search({
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
   const [text, setText] = useState("");
-  const [chosen, setChosen] = useState(0);
+  /** The place chosen with the arrows or the pointer, by key: what loads later doesn't move it. */
+  const [chosen, setChosen] = useState<string>();
+  /** Opened before they loaded: their group keeps its height, so nothing under it moves. */
+  const [reserved] = useState(loaded === undefined);
   const searched = loaded !== undefined && "searched" in loaded ? loaded.searched : undefined;
   const failed = loaded !== undefined && "error" in loaded;
   const groups = placesFor(text, menu, failed ? { repos: [], pulls: [] } : searched, current);
   const places = groups.flatMap((group) => group.places);
-  const active: Place | undefined = places[Math.min(chosen, places.length - 1)];
+  const empty = text.trim() === "";
+  // The latest pull requests go first: until they're here, Enter would open something else.
+  const first = empty && loaded === undefined ? undefined : places[0];
+  const active: Place | undefined = places.find((place) => place.key === chosen) ?? first;
   const optionId = (place: Place) => `${id}-${places.indexOf(place)}`;
 
   useEffect(() => {
@@ -131,12 +144,13 @@ function Search({
 
   const onKeyDown = (event: KeyboardEvent) => {
     // Enter and the arrows first choose what an input method offers.
-    if (event.nativeEvent.isComposing || active === undefined) return;
+    if (event.nativeEvent.isComposing || places.length === 0) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      const step = event.key === "ArrowDown" ? 1 : places.length - 1;
-      setChosen((places.indexOf(active) + step) % places.length);
-    } else if (event.key === "Enter") {
+      const at = active === undefined ? -1 : places.indexOf(active);
+      const next = event.key === "ArrowDown" ? at + 1 : Math.max(at, 0) - 1;
+      setChosen(places.at(next % places.length)?.key);
+    } else if (event.key === "Enter" && active !== undefined) {
       event.preventDefault();
       onDone();
       navigate(active.href);
@@ -163,7 +177,7 @@ function Search({
           value={text}
           onChange={(event) => {
             setText(event.target.value);
-            setChosen(0);
+            setChosen(undefined);
           }}
           onKeyDown={onKeyDown}
         />
@@ -171,15 +185,26 @@ function Search({
           <Icon name="close" />
         </RadixDialog.Close>
       </div>
-      <p className="go-to__status" role="status">
+      {/* Before anything is typed, only a screen reader needs the count. */}
+      <p className={empty ? "sr-only" : "go-to__status"} role="status">
         {statusOf(groups, loaded)}
       </p>
       <div ref={list} id={`${id}-list`} className="go-to__list" role="listbox" aria-label="Results">
-        {groups.map(({ label, places: listed }) => (
-          <div key={label} role="group" aria-label={label}>
+        {groups.map(({ label, places: listed, latest }) => (
+          <div
+            key={label}
+            role="group"
+            aria-label={label}
+            className={latest === true && reserved ? "go-to__latest" : undefined}
+          >
             <p className="go-to__heading" aria-hidden="true">
               {label}
             </p>
+            {listed.length > 0 ? undefined : (
+              <p className="go-to__note" aria-hidden="true">
+                {emptyNote(loaded)}
+              </p>
+            )}
             {listed.map((place) => (
               <LocalLink
                 key={place.key}
@@ -191,7 +216,7 @@ function Search({
                 href={place.href}
                 // The field keeps focus.
                 onMouseDown={(event) => event.preventDefault()}
-                onMouseMove={() => setChosen(places.indexOf(place))}
+                onMouseMove={() => setChosen(place.key)}
                 onClick={(event) => {
                   if (isPlainClick(event)) onDone();
                 }}
