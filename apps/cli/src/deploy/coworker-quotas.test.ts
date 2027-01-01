@@ -60,6 +60,23 @@ describe("coworkerQuotaNotes", () => {
     expect(asked).toEqual([]);
   });
 
+  it("reads the quotas as AWS's quota list names them now (NIC-2694)", async () => {
+    const { list } = lister([
+      {
+        name: "[bedrock-mantle endpoint] Input tokens per minute for Claude Sonnet 4.5",
+        value: 4000,
+      },
+      {
+        name: "[bedrock-mantle endpoint] Output tokens per minute for Claude Sonnet 4.5",
+        value: 40_000,
+      },
+    ]);
+    const notes = await coworkerQuotaNotes(bedrock, list);
+    expect(notes).toContain("are too low");
+    expect(notes).toContain("input: 4,000 tokens a minute");
+    expect(notes).not.toContain("- output");
+  });
+
   it("gives both values when they're enough, reading Amazon Bedrock's quotas", async () => {
     const { list, asked } = lister([
       { name: name("input", "Anthropic Claude Sonnet 4.5"), value: 200_000 },
@@ -99,7 +116,7 @@ describe("coworkerQuotaNotes", () => {
   it("says where to look when no quota names the model", async () => {
     const { list } = lister([{ name: name("input", "Claude Opus 4.5"), value: 1 }]);
     expect(await coworkerQuotaNotes(bedrock, list)).toBe(
-      "Note: couldn't find the coworker's Bedrock Mantle quotas for anthropic.claude-sonnet-4-5. Check them in Service Quotas in us-east-1 (Amazon Bedrock, search \"Bedrock Mantle\") before people use it.\n",
+      "Note: couldn't find the coworker's Bedrock Mantle quotas for anthropic.claude-sonnet-4-5. Check them in Service Quotas in us-east-1 (Amazon Bedrock, search \"mantle\") before people use it.\n",
     );
   });
 });

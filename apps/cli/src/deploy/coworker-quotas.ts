@@ -13,10 +13,12 @@ export type QuotaLister = (serviceCode: string) => Promise<Quota[]>;
 export const BEDROCK_SERVICE_CODE = "bedrock";
 
 /**
- * The bedrock-mantle endpoint's per-model quotas, as Bedrock names them: "Bedrock Mantle input
- * tokens per minute for <model>" and the same for output. Each is per model and per region.
+ * The bedrock-mantle endpoint's per-model quotas, as Bedrock names them: "[bedrock-mantle endpoint]
+ * Input tokens per minute for <model>" and the same for output, or "Bedrock Mantle input tokens…"
+ * as AWS wrote it before (NIC-2694). Each is per model and per region.
  */
-const MANTLE_QUOTA = /^Bedrock Mantle (input|output) tokens per minute for (.+)$/;
+const MANTLE_QUOTA =
+  /^(?:\[bedrock-mantle endpoint\]|Bedrock Mantle) (input|output) tokens per minute for (.+)$/i;
 
 /** Where to ask for more: Bedrock doesn't take these increases through Service Quotas. */
 export const QUOTA_INCREASE_URL =
@@ -60,10 +62,10 @@ export async function coworkerQuotaNotes(
     const match = MANTLE_QUOTA.exec(quota.name);
     if (match === null || quota.value === undefined) continue;
     if (modelKey(match[2]!) !== key) continue;
-    found[match[1] as "input" | "output"] = quota.value;
+    found[match[1]!.toLowerCase() as "input" | "output"] = quota.value;
   }
 
-  const where = `Service Quotas in ${config.region} (Amazon Bedrock, search "Bedrock Mantle")`;
+  const where = `Service Quotas in ${config.region} (Amazon Bedrock, search "mantle")`;
   if (found.input === undefined && found.output === undefined) {
     return `Note: couldn't find the coworker's Bedrock Mantle quotas for ${model.id}. Check them in ${where} before people use it.\n`;
   }
