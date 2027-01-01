@@ -40,7 +40,7 @@ A new app has new credentials and a new bot user, which is in no channel. In a c
 
 If the old app is already gone, `/coworker pause` doesn't answer. An admin still signed in to the admin page can pause there. Otherwise, do steps 3 and 4, then store only the new signing secret, with the other values unchanged, and make the chat endpoint read it. Run `/coworker pause`, then go on from step 5.
 
-A routine in a DM or group DM with the old bot can't post any more, and its next run pauses it. The list then shows its whole prompt. Add it again in a DM with the new bot, or in a new group DM that has it, set up its webhook again if it had one, then delete the old one.
+A routine in a DM or group DM with the old bot can't post any more, and its next run pauses it. The list then shows its whole prompt; with many long ones, it cuts some until you delete others. Add it again in a DM with the new bot, or in a new group DM that has it, set up its webhook again if it had one, then delete the old one.
 
 The people list and the channels the coworker is on in are kept.
 

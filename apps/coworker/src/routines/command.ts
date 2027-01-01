@@ -220,9 +220,13 @@ function routineState(routine: Routine, capped: boolean): string {
   return `next due ${localTime(routine.nextRunAt, routine.timeZone)}`;
 }
 
+/** Under the 40,000 characters that Slack documents for a message, with room for the notes. */
+const LIST_MAX_CHARS = 39_000;
+const CUT_TEXT =
+  "To fit, I cut the prompts of some paused routines. Once you have dealt with others and deleted them, list again to see more.";
 const SKIPPED_TEXT =
   "A run is skipped while I'm paused, off in its channel, or at my own monthly spending limit, which `/coworker spend` shows.";
-/** Its prompt is listed whole, so the admin can add it again. */
+/** Its prompt is listed whole while there is room, so the admin can add it again. */
 const PAUSED_ROUTINE_TEXT =
   "A paused routine doesn't start again. Once its reason is fixed, add it again in its own channel, set up its webhook again if it had one, then delete the old one.";
 
@@ -232,18 +236,36 @@ export function routineListText(
   spent: ReadonlyMap<number, number>,
   capUsd: number,
 ): string {
-  const lines = routines.map((routine) => {
+  const line = (routine: Routine, whole: boolean): string => {
+    const full = escapeSlack(routine.prompt);
     const prompt =
-      routine.pausedAt === undefined && routine.prompt.length > LIST_PROMPT_CHARS
-        ? // Without the first half of an emoji the cut splits, which isn't valid text (NIC-2518).
-          `${routine.prompt.slice(0, LIST_PROMPT_CHARS).replace(/[\uD800-\uDBFF]$/, "")}…`
-        : routine.prompt;
+      !whole && full.length > LIST_PROMPT_CHARS
+        ? // Without the part of an emoji or of `&amp;` that the cut splits (NIC-2518).
+          `${full.slice(0, LIST_PROMPT_CHARS).replace(/(?:[\uD800-\uDBFF]|&[a-z]*)$/, "")}…`
+        : full;
     const cost = spent.get(routine.id) ?? 0;
     const state = routineState(routine, cost >= capUsd);
-    return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}${webhookState(routine)}; ${dollars(cost)} of ${dollars(capUsd)} spent this month. "${escapeSlack(prompt)}"`;
-  });
-  lines.push(SKIPPED_TEXT);
-  if (routines.some((routine) => routine.pausedAt !== undefined)) lines.push(PAUSED_ROUTINE_TEXT);
+    return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}${webhookState(routine)}; ${dollars(cost)} of ${dollars(capUsd)} spent this month. "${prompt}"`;
+  };
+  const lines = routines.map((routine) => line(routine, false));
+  const notes = [SKIPPED_TEXT];
+  if (routines.some((routine) => routine.pausedAt !== undefined)) notes.push(PAUSED_ROUTINE_TEXT);
+  // Whole prompts for the first paused routines that fit, so each listing has some to deal with.
+  let room = LIST_MAX_CHARS - [...lines, ...notes, CUT_TEXT].join("\n").length;
+  let cut = false;
+  for (const [index, routine] of routines.entries()) {
+    if (routine.pausedAt === undefined) continue;
+    const whole = line(routine, true);
+    const more = whole.length - (lines[index]?.length ?? 0);
+    if (more > room) {
+      cut = true;
+      continue;
+    }
+    lines[index] = whole;
+    room -= more;
+  }
+  if (cut) notes.push(CUT_TEXT);
+  lines.push(...notes);
   return lines.join("\n");
 }
 
