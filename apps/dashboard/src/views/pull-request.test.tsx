@@ -147,7 +147,7 @@ describe("a pull request's page", () => {
     cleanup();
     // Declining the finding raised since an approval leaves nothing to ask for.
     const status = show(APPROVED, { findings: [FINDING] });
-    expect(steps(status).join()).toContain("raised since");
+    expect(steps(status).join()).toContain("raised or reopened since");
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Why this isn't a problem" }), {
       target: { value: "A fixture." },
