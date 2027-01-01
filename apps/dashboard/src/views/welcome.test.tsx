@@ -165,6 +165,65 @@ describe("WelcomePage onboarding wizard (NIC-1557)", () => {
     ]);
   });
 
+  const box = (name: RegExp) => screen.getByRole("checkbox", { name }) as HTMLInputElement;
+  const save = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+  it("sends only the repositories changed, and the rule packs with the list they came from (NIC-2723)", async () => {
+    const state = makeState({
+      availableRulePacks: ["generic", "security", "typescript", "react"].map((id) => ({
+        id,
+        title: `${id} pack`,
+        description: "",
+        mandatory: false,
+      })),
+    });
+    // Another owner has ticked react since this page loaded.
+    const theirs = ["generic", "security", "react"];
+    const sent = stubApi({
+      "POST /api/onboarding/repositories": { body: { ...state, selectedRulePacks: theirs } },
+      "POST /api/onboarding/rule-packs": { status: 409, body: { rulepacks: theirs } },
+    });
+    renderWizard(state);
+
+    fireEvent.click(box(/typescript/));
+    fireEvent.click(box(/acme\/web/));
+    save("Save repositories");
+    await screen.findByText("Saved repositories in scope.");
+    expect(sent.at(-1)?.body).toEqual({ repositories: [{ repo: "acme/web", enabled: false }] });
+
+    // The repositories' answer brought the new list; what's ticked here is kept, from the old one.
+    expect(box(/typescript/).checked).toBe(true);
+    save("Save rule packs");
+    await screen.findByText(/Save again to keep them/);
+    expect(sent.at(-1)?.body).toEqual({
+      rulepacks: ["generic", "security", "typescript"],
+      was: ["generic", "security"],
+    });
+    expect([box(/typescript/).checked, box(/react/).checked]).toEqual([true, true]);
+  });
+
+  it("confirms the repositories step with nothing changed, and sends a lost save's again (NIC-2723)", async () => {
+    let status = 200;
+    const sent = stubApi({
+      "POST /api/onboarding/repositories": () => ({ status, body: { ...makeState() } }),
+    });
+    renderWizard(makeState());
+    save("Save repositories");
+    await screen.findByText("Saved repositories in scope.");
+    expect(sent.at(-1)?.body).toEqual({ repositories: [] });
+
+    // It may have been stored: ticked again, it's sent though it's what the page loaded.
+    status = 502;
+    fireEvent.click(box(/acme\/web/));
+    save("Save repositories");
+    await screen.findByText(/HTTP 502/);
+    fireEvent.click(box(/acme\/web/));
+    status = 200;
+    save("Save repositories");
+    await screen.findByText("Saved repositories in scope.");
+    expect(sent.at(-1)?.body).toEqual({ repositories: [{ repo: "acme/web", enabled: true }] });
+  });
+
   it("shows the sign-in when a step is saved after the session has ended (NIC-2722)", async () => {
     stubApi({
       "POST /api/onboarding/repositories": { status: 401 },

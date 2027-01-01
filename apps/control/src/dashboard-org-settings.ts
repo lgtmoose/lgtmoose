@@ -18,15 +18,11 @@ import {
   type TenantMemberRole,
   type TenantPlan,
 } from "@lgtmoose/db";
-import {
-  BUILTIN_RULE_PACK_CATALOG,
-  MANDATORY_RULE_PACKS,
-  normalizeSelectedRulePacks,
-  type BuiltinRulePackSummary,
-} from "@lgtmoose/roles";
+import { BUILTIN_RULE_PACK_CATALOG, type BuiltinRulePackSummary } from "@lgtmoose/roles";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { json, type DashboardResponse } from "./dashboard-http.js";
+import { changeRulePacks, readStoredRulePacks, rulePacksSchema } from "./dashboard-rule-packs.js";
 import { INTERNAL_SETTING_PREFIX, type SettingsStore } from "./dashboard-settings.js";
 import type { DashboardSession } from "./dashboard-store.js";
 import type { TicketSecretStore } from "./ticket-credentials.js";
@@ -47,7 +43,6 @@ type AnyPgDb = PgDatabase<PgQueryResultHKT, Record<string, unknown>>;
 const MAX_BODY = 64 * 1024;
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SETTING_REPOS_CONFIRMED = `${INTERNAL_SETTING_PREFIX}repos_confirmed`;
-const SETTING_RULEPACKS = `${INTERNAL_SETTING_PREFIX}rulepacks`;
 
 export const ORG_SETTINGS_PATHS = {
   root: "/api/org/settings",
@@ -142,14 +137,6 @@ const repositoriesSchema = z
   })
   .strict();
 
-const rulePacksSchema = z
-  .object({
-    rulepacks: z.array(z.string().trim().min(1).max(64)).min(1).max(20),
-    /** The list the page loaded: nothing is saved when another one is stored by now. */
-    was: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
-  })
-  .strict();
-
 const linearTicketSchema = z
   .object({
     apiKey: z.string().trim().min(16).max(512),
@@ -226,23 +213,6 @@ export function resolveBillingPortalUrl(raw: string | undefined): string | undef
   }
 }
 
-function readStoredRulePacks(rows: readonly { key: string; value: unknown }[]): string[] {
-  return rulePacksOf(rows.find((item) => item.key === SETTING_RULEPACKS)?.value);
-}
-
-/** The rule packs a stored value stands for; the mandatory ones when nothing valid is stored. */
-function rulePacksOf(value: unknown): string[] {
-  if (!Array.isArray(value)) return [...MANDATORY_RULE_PACKS];
-  const ids = value.filter((entry): entry is string => typeof entry === "string");
-  const normalized = normalizeSelectedRulePacks(ids);
-  return normalized.ok ? normalized.rulepacks : [...MANDATORY_RULE_PACKS];
-}
-
-function sameIds(a: readonly string[], b: readonly string[]): boolean {
-  const [one, other] = [new Set(a), new Set(b)];
-  return one.size === other.size && [...one].every((id) => other.has(id));
-}
-
 export interface DrizzleOrgSettingsServiceDeps {
   db: AnyPgDb;
   tenantId?: string;
@@ -283,7 +253,7 @@ export function drizzleOrgSettingsService(deps: DrizzleOrgSettingsServiceDeps): 
             }))
         : [...visibleSet].sort().map((repo) => ({ repo, private: false, enabled: true }));
 
-    const selectedRulePacks = readStoredRulePacks(settingRows);
+    const selectedRulePacks = readStoredRulePacks(settingRows).rulepacks;
     const linearView: OrgSettingsLinearTicketView =
       ticketRow === undefined || ticketRow.status === "removed"
         ? {
@@ -399,35 +369,10 @@ export function drizzleOrgSettingsService(deps: DrizzleOrgSettingsServiceDeps): 
       const parsed = parseJsonBody(context.body, rulePacksSchema);
       if (!parsed.ok) return parsed.response;
 
-      const normalized = normalizeSelectedRulePacks(parsed.data.rulepacks);
-      if (!normalized.ok) {
-        return json(400, { error: `Unknown rule pack(s): ${normalized.unknown.join(", ")}` });
-      }
-
-      const { was } = parsed.data;
-      const conflict: { rulepacks?: string[] } = {};
-      const changed = await deps.settings.change(
-        SETTING_RULEPACKS,
-        normalized.rulepacks,
-        { login: context.session.login, source: "session" },
-        (_overrides, _stored, before) => {
-          const stored = rulePacksOf(before);
-          if (was === undefined || sameIds(was, stored)) return undefined;
-          conflict.rulepacks = stored;
-          return "The rule packs were changed since this page loaded.";
-        },
-      );
-      if ("refused" in changed) {
-        if (conflict.rulepacks !== undefined) {
-          return json(409, { error: changed.refused, rulepacks: conflict.rulepacks });
-        }
-        return json(400, { error: changed.refused });
-      }
-      deps.log("org settings rulepacks saved", {
-        tenantId,
-        rulepacks: normalized.rulepacks,
-      });
-      return json(200, { rulepacks: normalized.rulepacks, state: await buildState(context) });
+      const changed = await changeRulePacks(deps.settings, context.session.login, parsed.data);
+      if ("refused" in changed) return changed.refused;
+      deps.log("org settings rulepacks saved", { tenantId, rulepacks: changed.saved });
+      return json(200, { rulepacks: changed.saved, state: await buildState(context) });
     },
 
     async saveLinearTicket(context) {

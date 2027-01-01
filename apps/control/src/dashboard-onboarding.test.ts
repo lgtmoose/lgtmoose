@@ -330,6 +330,28 @@ describe("Cloud onboarding wizard API & OAuth continuity (NIC-1557)", () => {
       rulepacks: ["generic", "security", "typescript", "react"],
     });
 
+    // From a list that isn't the stored one: refused, with the stored one, and nothing is saved.
+    const stored = ["generic", "security", "typescript", "react"];
+    const stale = await owner.call("POST", "/api/onboarding/rule-packs", {
+      rulepacks: ["typescript"],
+      was: ["generic", "security"],
+    });
+    expect(stale.status).toBe(409);
+    expect(JSON.parse(stale.body)).toMatchObject({ rulepacks: stored });
+
+    // Repositories to change: none only confirms the step.
+    const confirmed = await owner.call("POST", "/api/onboarding/repositories", {
+      repositories: [],
+    });
+    expect(confirmed.status).toBe(200);
+    expect(JSON.parse(confirmed.body)).toMatchObject({
+      selectedRulePacks: stored,
+      repositories: [
+        { repo: "acme/api", enabled: true },
+        { repo: "acme/web", enabled: false },
+      ],
+    });
+
     // 4. Trigger bootstrap across enabled repos (idempotent on repeat!).
     const boot1 = await owner.call("POST", "/api/onboarding/bootstrap", {});
     expect(boot1.status).toBe(202);

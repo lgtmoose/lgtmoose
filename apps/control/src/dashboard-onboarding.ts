@@ -9,16 +9,12 @@ import {
   setTenantRepositoriesEnabled,
   type Database,
 } from "@lgtmoose/db";
-import {
-  BUILTIN_RULE_PACK_CATALOG,
-  MANDATORY_RULE_PACKS,
-  normalizeSelectedRulePacks,
-  type BuiltinRulePackSummary,
-} from "@lgtmoose/roles";
+import { BUILTIN_RULE_PACK_CATALOG, type BuiltinRulePackSummary } from "@lgtmoose/roles";
 import { z } from "zod";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
 import { json, randomToken, type DashboardResponse } from "./dashboard-http.js";
+import { changeRulePacks, readStoredRulePacks, rulePacksSchema } from "./dashboard-rule-packs.js";
 import { INTERNAL_SETTING_PREFIX, type SettingsStore } from "./dashboard-settings.js";
 import type { DashboardSession } from "./dashboard-store.js";
 import { BEFORE_ANY_EVENT } from "./job.js";
@@ -35,7 +31,6 @@ import { BEFORE_ANY_EVENT } from "./job.js";
 const MAX_BODY = 64 * 1024;
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SETTING_REPOS_CONFIRMED = `${INTERNAL_SETTING_PREFIX}repos_confirmed`;
-const SETTING_RULEPACKS = `${INTERNAL_SETTING_PREFIX}rulepacks`;
 const SETTING_SAMPLE_REVIEW = `${INTERNAL_SETTING_PREFIX}sample_review`;
 
 export const ONBOARDING_PATHS = {
@@ -130,6 +125,7 @@ export interface OnboardingService {
 
 const saveRepositoriesSchema = z
   .object({
+    /** The ones to change; with none, this only confirms the step. */
     repositories: z
       .array(
         z.object({
@@ -137,14 +133,7 @@ const saveRepositoriesSchema = z
           enabled: z.boolean(),
         }),
       )
-      .min(1)
       .max(500),
-  })
-  .strict();
-
-const saveRulePacksSchema = z
-  .object({
-    rulepacks: z.array(z.string().trim().min(1).max(64)).min(1).max(20),
   })
   .strict();
 
@@ -216,21 +205,6 @@ function toBootstrapView(row: Bootstrap): OnboardingBootstrapView {
     createdAt: row.createdAt.toISOString(),
     ...(row.finishedAt === undefined ? {} : { finishedAt: row.finishedAt.toISOString() }),
   };
-}
-
-function readStoredRulePacks(rows: readonly { key: string; value: unknown }[]): {
-  configured: boolean;
-  rulepacks: string[];
-} {
-  const row = rows.find((item) => item.key === SETTING_RULEPACKS);
-  if (row === undefined || !Array.isArray(row.value)) {
-    return { configured: false, rulepacks: [...MANDATORY_RULE_PACKS] };
-  }
-  const ids = row.value.filter((entry): entry is string => typeof entry === "string");
-  const normalized = normalizeSelectedRulePacks(ids);
-  return normalized.ok
-    ? { configured: true, rulepacks: normalized.rulepacks }
-    : { configured: false, rulepacks: [...MANDATORY_RULE_PACKS] };
 }
 
 function readStoredSampleReview(
@@ -432,27 +406,12 @@ export function drizzleOnboardingService(deps: DrizzleOnboardingServiceDeps): On
       if (deps.settings === undefined) {
         return json(404, { error: "settings unavailable" });
       }
-      const parsed = parseJsonBody(context.body, saveRulePacksSchema);
+      const parsed = parseJsonBody(context.body, rulePacksSchema);
       if (!parsed.ok) return parsed.response;
-      const normalized = normalizeSelectedRulePacks(parsed.data.rulepacks);
-      if (!normalized.ok) {
-        return json(400, { error: `Unknown rule pack(s): ${normalized.unknown.join(", ")}` });
-      }
-
-      const changed = await deps.settings.change(
-        SETTING_RULEPACKS,
-        normalized.rulepacks,
-        { login: context.session.login, source: "session" },
-        () => undefined,
-      );
-      if ("refused" in changed) {
-        return json(400, { error: changed.refused });
-      }
-      deps.log("onboarding rulepacks saved", {
-        tenantId,
-        rulepacks: normalized.rulepacks,
-      });
-      return json(200, { rulepacks: normalized.rulepacks, state: await buildState(context) });
+      const changed = await changeRulePacks(deps.settings, context.session.login, parsed.data);
+      if ("refused" in changed) return changed.refused;
+      deps.log("onboarding rulepacks saved", { tenantId, rulepacks: changed.saved });
+      return json(200, { rulepacks: changed.saved, state: await buildState(context) });
     },
 
     async triggerBootstrap(context) {
