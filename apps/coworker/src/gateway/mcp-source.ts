@@ -243,7 +243,7 @@ function withoutFiles(json: string): string {
       .replace(/(?<!\\)\\+(?:\/|u(002[bf]|003d))/gi, (_, code: string | undefined) =>
         String.fromCharCode(parseInt(code ?? "002f", 16)),
       );
-    const base64 = unwrapped(typed);
+    const base64 = unwrapped(value, typed);
     if (base64.length < MIN_FILE_CHARS || /[^\w+/=-]|^[^a-z]*$|^[^A-Z]*$/.test(base64)) return part;
     // Unlike hex or a gene, base64 has both cases. A file has a zero byte, but an SVG has none.
     const isText = !/^data:image/i.test(value) && !Buffer.from(base64, "base64").includes(0);
@@ -252,20 +252,18 @@ function withoutFiles(json: string): string {
   return parts.join("");
 }
 
+/** How the base64 of a PNG, JPEG, GIF, WebP, PDF, ZIP (an Office file too) or gzip file starts. */
+const FILE_START = /^(?:data:|iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|UEsDB|H4sI)/i;
+
 /**
- * Base64 without the escaped line breaks that encoders put in it, after each 60 or 76 characters
- * (NIC-2687). Lines of another length may be ids, one on each: those, and other text, stay as they are.
+ * A file's base64 without the escaped line breaks that encoders put in it (NIC-2687). Lines that
+ * don't start as a known file does may be ids, one on each, so they stay as they are.
  */
-function unwrapped(value: string): string {
-  const lines = value.split(/(?<!\\)\\+[nr]/).filter((line) => line !== "");
-  const last = lines.pop() ?? "";
-  const width = lines[0]?.length ?? 0;
-  const isWrapped =
-    (width === 60 || width === 76) &&
-    lines.every((line) => line.length === width && !line.includes("=")) &&
-    last.length <= width &&
-    last.length % 4 === 0;
-  return isWrapped ? lines.join("") + last : value;
+function unwrapped(value: string, base64: string): string {
+  if (!FILE_START.test(value) && !FILE_START.test(base64)) return base64;
+  const joined = base64.replace(/(?<!\\)\\+[nr]/g, "");
+  // After the padding comes something else, such as a name below the file.
+  return /=[^=]/.test(joined) ? base64 : joined;
 }
 
 function fieldsOf(structured: unknown): unknown {

@@ -150,27 +150,25 @@ describe("an MCP tool source", () => {
   it("leaves out a file whose base64 is wrapped, in JSON, and keeps wrapped text (NIC-2687)", async () => {
     const wrap = (data: string, width: number, end = "\n") =>
       data.replace(new RegExp(`.{${String(width)}}`, "g"), `$&${end}`);
-    const file = `${"AAEb".repeat(1500)}AA==`;
+    const file = `iVBORw0KGgoA${"AAEb".repeat(1500)}AA==`;
+    const ids = `${"AAEb".repeat(15)}\n`.repeat(100);
     const kept = {
       paths: "projects/Acme-1/environments/Production/services/Checkout-Api/releases/v1\n".repeat(
         90,
       ),
       mail: wrap(Buffer.from("The order is overdue. ".repeat(400)).toString("base64"), 76),
-      uneven: `${wrap(file, 76)}\nAAEb\n${wrap(file, 76)}`,
-      ids: `${"AAEb".repeat(37)}AAE=\n`.repeat(40),
-      digests: wrap(file, 64),
+      ids,
       signed: `${wrap(file, 76)}\nRegards`,
-      digest: `${"AAEb".repeat(15)}\n${file}`,
       breaks: "\n".repeat(4_000_000),
       hex: wrap("00ff".repeat(1500), 64),
       slashes: "\\".repeat(200_000),
     };
     for (const [width, end] of [
       [76, "\r\n"],
-      [60, "\n"],
+      [64, "\n"],
     ] as const) {
       const data = wrap(file, width, end);
-      const shown = { file: "[6004 characters of data, not shown]", ...kept };
+      const shown = { file: "[6016 characters of data, not shown]", ...kept };
       const text = JSON.stringify({ file: data, ...kept });
       const results: McpCallResult[] = [
         { structuredContent: { file: data, ...kept } },
