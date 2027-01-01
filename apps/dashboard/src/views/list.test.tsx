@@ -79,6 +79,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   at("/");
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -174,5 +176,55 @@ describe("a list", () => {
     const exact = new Date("2027-01-01T00:00:00Z").toLocaleString();
     expect(time?.title).toBe(exact);
     expect(time?.textContent).toContain(`(${exact})`);
+  });
+
+  describe("left open", () => {
+    const said = () => document.querySelector("time")?.firstChild?.textContent;
+    const minute = () =>
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now: Date.parse("2027-01-01T00:07:00Z") });
+    });
+
+    it("keeps its dates true with one timer, which stops in a hidden tab and with the page", () => {
+      let hidden = false;
+      vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+      const show = (now: boolean) => {
+        hidden = !now;
+        fireEvent(document, new Event("visibilitychange"));
+      };
+      showRuns();
+      expect(vi.getTimerCount()).toBe(1);
+      expect(said()).toBe("7 minutes ago");
+      minute();
+      expect(said()).toBe("8 minutes ago");
+      show(false);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.setSystemTime(Date.parse("2027-01-01T03:07:00Z"));
+      show(true);
+      expect(said()).toBe("3 hours ago");
+      expect(vi.getTimerCount()).toBe(1);
+      cleanup();
+      expect(vi.getTimerCount()).toBe(0);
+      show(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("leaves an open menu, the keyboard's place and what's announced alone", () => {
+      showRuns();
+      openMenu(screen.getByRole("combobox", { name: "Kind" }));
+      const option = screen.getByRole("option", { name: "first" });
+      option.focus();
+      const announced = new MutationObserver(() => undefined);
+      const count = document.querySelector('[role="status"]') as Element;
+      announced.observe(count, { childList: true, characterData: true, subtree: true });
+      minute();
+      expect(said()).toBe("8 minutes ago");
+      expect(announced.takeRecords()).toEqual([]);
+      expect(document.activeElement).toBe(option);
+    });
   });
 });
