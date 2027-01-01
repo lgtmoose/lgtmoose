@@ -70,6 +70,7 @@ describe("coworkerQuotaNotes", () => {
         name: "[bedrock-mantle endpoint] Output tokens per minute for Claude Sonnet 4.5",
         value: 40_000,
       },
+      { name: name("input", "Claude Sonnet 4.5"), value: 200_000 },
     ]);
     const notes = await coworkerQuotaNotes(bedrock, list);
     expect(notes).toContain("are too low");

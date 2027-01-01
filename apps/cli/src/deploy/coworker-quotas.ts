@@ -62,7 +62,9 @@ export async function coworkerQuotaNotes(
     const match = MANTLE_QUOTA.exec(quota.name);
     if (match === null || quota.value === undefined) continue;
     if (modelKey(match[2]!) !== key) continue;
-    found[match[1]!.toLowerCase() as "input" | "output"] = quota.value;
+    const kind = match[1]!.toLowerCase() as "input" | "output";
+    // The lower one, should AWS list both names for a while.
+    found[kind] = Math.min(found[kind] ?? Infinity, quota.value);
   }
 
   const where = `Service Quotas in ${config.region} (Amazon Bedrock, search "mantle")`;
