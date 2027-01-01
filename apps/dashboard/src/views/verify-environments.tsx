@@ -2,7 +2,7 @@ import {
   VERIFY_ENVIRONMENT_NAME,
   VERIFY_LOGIN_PREFIX,
   VERIFY_RECOVERY_DAYS,
-} from "@lgtmoose/config";
+} from "@lgtmoose/config/browser";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText, send } from "../api.js";
 import { Table } from "../components.js";
