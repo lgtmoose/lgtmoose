@@ -507,6 +507,23 @@ describe("later runs", { timeout: 30_000 }, () => {
     expect(promptOf(h, prepared.runId)).not.toContain("src/total.ts");
   });
 
+  // NIC-2327
+  it("shows a push that only makes a file executable, with no batch to review it", async () => {
+    const h = harness();
+    const summary = () => String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+    await review(h, 1);
+    expect(summary()).not.toContain("File modes");
+
+    await git(work, "update-index", "--chmod=+x", "src/total.ts");
+    await git(work, "commit", "--quiet", "-m", "mode");
+    await git(work, "push", "--quiet", "origin", "HEAD");
+    setHeadSha(await git(work, "rev-parse", "HEAD"));
+    const { prepared, posted } = await review(h, 2);
+    expect(prepared.batches).toEqual([]);
+    expect(posted).toMatchObject({ posted: true, event: "APPROVE" });
+    expect(summary()).toContain("- `src/total.ts` is now executable");
+  });
+
   it("cuts a title's reason to one plain line that fits GitHub's limit (NIC-1647)", () => {
     expect(reasonTitle("Changes requested", { text: "check `a`\nfailed\u202e", others: 1 })).toBe(
       "Changes requested: check 'a' failed (and 1 more reason)",

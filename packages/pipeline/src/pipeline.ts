@@ -59,7 +59,7 @@ import {
   type ReviewDecision,
   type Severity,
 } from "@lgtmoose/core";
-import type { CloneOptions, FileDiff, Repo } from "@lgtmoose/git";
+import type { CloneOptions, FileDiff, ModeChange, Repo } from "@lgtmoose/git";
 import { hasTextAtHead, reviewDiff } from "@lgtmoose/git";
 import { HarnessError, type Harness, type HarnessUsage } from "@lgtmoose/harness";
 import {
@@ -781,6 +781,11 @@ export interface PreparedReview {
    * `files` stands in.
    */
   prFiles?: PrFile[];
+  /**
+   * The whole PR's file mode changes (NIC-2327), for the summary: no prompt has them. Undefined
+   * in runs prepared before it was added, and when there are none.
+   */
+  modeChanges?: ModeChange[];
   plan: Plan;
   conventionFilesOmitted: string[];
   /**
@@ -1890,6 +1895,7 @@ export async function prepareReview(
       ...(file.newBlob === undefined ? {} : { newBlob: file.newBlob }),
       submodule: file.submodule,
     })),
+    ...(diff.modeChanges.length === 0 ? {} : { modeChanges: diff.modeChanges }),
     plan,
     conventionFilesOmitted: [...omitted],
     conventionFilesCopies: [...copies],
@@ -3225,6 +3231,7 @@ export async function finishReview(
     headSha: pr.headSha,
     // The files to read again only: prepare also lists files no review reads, such as lockfiles.
     files: options.rereadOnly === true ? plan.files.map(({ file }) => file) : prepared.files,
+    ...(prepared.modeChanges === undefined ? {} : { modeChanges: prepared.modeChanges }),
     coverage,
     plan,
     ...(notReviewed.length === 0 ? {} : { notReviewed }),
