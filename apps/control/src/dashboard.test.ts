@@ -1,3 +1,4 @@
+import { MAX_RETURN_LENGTH } from "@lgtmoose/config/browser";
 import { budgetsSchema } from "@lgtmoose/config";
 import { memoryLearningStore } from "@lgtmoose/learnings";
 import { describe, expect, it } from "vitest";
@@ -236,8 +237,11 @@ function cookie(
   return { value: pair.slice(name.length + 1), attributes: rest.join("; ") };
 }
 
-async function signIn(deps: DashboardDeps) {
-  const started = await handleDashboardRequest(deps, request("GET", "/api/auth/login"));
+async function signIn(deps: DashboardDeps, next?: string) {
+  const started = await handleDashboardRequest(
+    deps,
+    request("GET", "/api/auth/login", next === undefined ? {} : { query: { next } }),
+  );
   const location = new URL(started.headers.location ?? "");
   const signInCookie = cookie(started.cookies, SIGN_IN_COOKIE)?.value ?? "";
   const back = await handleDashboardRequest(
@@ -292,6 +296,74 @@ describe("dashboard sign-in", () => {
       repos: ["acme/api", "acme/web"],
     });
     expect(JSON.stringify(stored)).not.toContain("gho_user");
+  });
+
+  it("returns to the page asked for, with its filters, and carries it only in the signed cookie", async () => {
+    const { deps } = setup();
+    const next = "/findings?repo=acme%2Fapi.js&q=a+b%2Bc";
+    const { started, location, back } = await signIn(deps, next);
+    expect(back.headers.location).toBe(next);
+    expect(verify(KEY, cookie(started.cookies, SIGN_IN_COOKIE)?.value)).toMatchObject({ next });
+    expect(location.href).not.toContain("findings");
+    expect(started.cookies).toHaveLength(1);
+  });
+
+  it("returns home for any other address, and never keeps it", async () => {
+    for (const next of ["//evil.example", "https://evil.example/findings", "/api/auth/logout"]) {
+      const { deps } = setup();
+      const { started, back } = await signIn(deps, next);
+      expect(back.headers.location, next).toBe("/");
+      expect(verify(KEY, cookie(started.cookies, SIGN_IN_COOKIE)?.value)).not.toHaveProperty(
+        "next",
+      );
+    }
+  });
+
+  it("takes no address from the callback, and checks the cookie's own again", async () => {
+    const { deps } = setup();
+    const back = async (next: string) =>
+      handleDashboardRequest(
+        deps,
+        request("GET", CALLBACK_PATH, {
+          query: { code: "c", state: "s".repeat(43), next: "/runs" },
+          cookies: {
+            [SIGN_IN_COOKIE]: sign(KEY, {
+              state: "s".repeat(43),
+              verifier: "v".repeat(64),
+              expiresAt: NOW.getTime() + 60_000,
+              next,
+            }),
+          },
+        }),
+      );
+    expect((await back("/usage")).headers.location).toBe("/usage");
+    expect((await back("//evil.example")).headers.location).toBe("/");
+  });
+
+  it("refuses a sign-in cookie whose address was changed", async () => {
+    const { deps } = setup();
+    const { started, location } = await signIn(deps, "/findings");
+    const [payload = "", ...signature] = (
+      cookie(started.cookies, SIGN_IN_COOKIE)?.value ?? ""
+    ).split(".");
+    const kept = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as object;
+    const changed = Buffer.from(JSON.stringify({ ...kept, next: "/runs" })).toString("base64url");
+    const back = await handleDashboardRequest(
+      deps,
+      request("GET", CALLBACK_PATH, {
+        query: { code: "c", state: location.searchParams.get("state") ?? "" },
+        cookies: { [SIGN_IN_COOKIE]: [changed, ...signature].join(".") },
+      }),
+    );
+    expect(back.headers.location).toBe("/signed-out?error=expired");
+  });
+
+  it("fits the longest address in a cookie browsers keep", async () => {
+    const { deps } = setup();
+    const next = `/findings?q=${"a".repeat(MAX_RETURN_LENGTH - "/findings?q=".length)}`;
+    const { started, back } = await signIn(deps, next);
+    expect(back.headers.location).toBe(next);
+    expect(started.cookies[0]?.length).toBeLessThan(4096);
   });
 
   it("refuses someone who isn't a member of an allowed org", async () => {

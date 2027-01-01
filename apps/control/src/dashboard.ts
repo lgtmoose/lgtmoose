@@ -51,6 +51,7 @@ import {
   type DashboardRequest,
   type DashboardResponse,
 } from "./dashboard-http.js";
+import { signInReturn } from "./dashboard-pages.js";
 import type { DashboardRateLimiter } from "./dashboard-rate-limit.js";
 import {
   decisionReply,
@@ -411,27 +412,9 @@ const signInSchema = z.object({
   state: z.string().min(16),
   verifier: z.string().min(43),
   expiresAt: z.number(),
+  /** The page to return to (`signInReturn`). */
   next: z.string().optional(),
 });
-
-const SAFE_NEXT_PATH = /^\/[A-Za-z0-9/?=&_%-]{0,200}$/;
-
-function safeDashboardNext(raw: string | undefined): string | undefined {
-  if (raw === undefined) return undefined;
-  let trimmed = raw.trim();
-  if (trimmed.startsWith("#/")) trimmed = trimmed.slice(1);
-  if (
-    !SAFE_NEXT_PATH.test(trimmed) ||
-    trimmed.includes("//") ||
-    trimmed.includes("\\") ||
-    trimmed === "/api" ||
-    trimmed.startsWith("/api/") ||
-    trimmed.startsWith("/api?")
-  ) {
-    return undefined;
-  }
-  return trimmed;
-}
 
 const REPO_PARAM = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
 
@@ -463,7 +446,7 @@ async function login(deps: DashboardDeps, request?: DashboardRequest): Promise<D
   const origin = await deps.origin();
   const state = randomToken();
   const verifier = randomToken(48);
-  const next = safeDashboardNext(request?.query.next);
+  const next = signInReturn(request?.query.next);
   const cookie = sign(await deps.signingKey(), {
     state,
     verifier,
@@ -1067,8 +1050,7 @@ async function callback(
         occurredAt: now,
       });
     }
-    const next = safeDashboardNext(signIn.data.next);
-    return redirect(next ?? "/", responseCookies);
+    return redirect(signInReturn(signIn.data.next) ?? "/", responseCookies);
   } catch (error) {
     deps.log("dashboard sign-in failed", {
       error: error instanceof Error ? error.message : String(error),
