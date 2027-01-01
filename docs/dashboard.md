@@ -25,6 +25,16 @@ The menu on the left groups the pages:
 
 The button beside the logo collapses the menu to icons, and this browser remembers it. On a narrow screen the menu opens from the button in the top bar. If you're in several organizations, switch between them at the top of the menu. The page stays, with its filters except the repository and pull request. Your account, at the bottom, has the theme (the system's, light or dark) and **Sign out**.
 
+**Go to…** in the menu, or the search button in the top bar on a narrow screen, finds a page, a repository or a pull request as you type. Before you type, it lists the pull requests of the latest runs, five at most, then the pages and the repositories. A repository's name also finds its latest pull requests, three at most. **Ctrl+K** opens it too, or **Cmd+K** on a Mac. The arrow keys choose a result, Enter opens it and Escape closes. For a pull request, type:
+
+- its repository's name, or part of it, and its number: `storefront 418` or `acme/storefront#418`;
+- its number alone, which finds it in the repository you're looking at and among the latest 100 runs;
+- its GitHub link, which opens its page here, not GitHub.
+
+It doesn't check that a pull request you name exists: the page of one LGTMoose hasn't reviewed says no review has decided anything.
+
+It loads the repositories and runs the first time you open it, and keeps them until you reload the page or switch organization.
+
 Above a page's title is where it is, with links to the pages above it. A repository's summary, findings and runs are tabs of one another, and so are a pull request's findings and runs, and Learnings and Learn from history. While a page loads, its outline shows. If it can't load, it says why, and **Try again** loads it again.
 
 ## What it shows

@@ -18,6 +18,7 @@ createRoot(element("main")).render(
     nav={element("nav")}
     account={element("account")}
     organization={optional("organization")}
+    search={optional("search")}
     tools={optional("theme")}
   />,
 );
