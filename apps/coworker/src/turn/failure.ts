@@ -13,7 +13,7 @@ export function failureDetail(error: unknown): Readonly<Record<string, unknown>>
   return errorKind(error);
 }
 
-/** Slack's answers to an edit (`is_inactive`) or a post in a channel the bot can't use any more. */
+/** Slack's answers to an edit (`is_inactive`) or a post in a channel or thread the bot can't use (any more). */
 const REFUSED = new Set([
   "is_inactive",
   "is_archived",
@@ -21,6 +21,8 @@ const REFUSED = new Set([
   "channel_not_found",
   "restricted_action_read_only_channel",
   "restricted_action_thread_only_channel",
+  "restricted_action_non_threadable_channel",
+  "restricted_action_thread_locked",
 ]);
 
 export function channelRefused(error: unknown): boolean {
