@@ -33,6 +33,7 @@ import { Learnings, loadLearnings } from "./views/learnings.js";
 import { loadOverview, Overview } from "./views/overview.js";
 import { loadPullRequestRuns } from "./views/pull-request.js";
 import { loadRepos, Repos } from "./views/repos.js";
+import { loadRepository, Repository } from "./views/repository.js";
 import { loadRuns, Runs } from "./views/runs.js";
 import { loadSettings, SettingsPage } from "./views/settings.js";
 import { SignIn } from "./views/sign-in.js";
@@ -119,7 +120,8 @@ async function loadPage(
       return <Repos {...await loadRepos()} />;
     }
     case "repos":
-      return <Repos {...await loadRepos()} />;
+      if (route.repo === undefined) return <Repos {...await loadRepos()} />;
+      return <Repository repo={route.repo} {...await loadRepository(route.repo)} />;
   }
 }
 

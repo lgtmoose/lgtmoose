@@ -188,6 +188,30 @@ describe("around a page", () => {
     await waitFor(() => expect(document.title).toBe("Review runs on acme/api#7 · LGTMoose"));
   });
 
+  it("puts a repository's summary first in its tabs, and a pull request's without one", async () => {
+    window.history.replaceState(null, "", "/repos?repo=acme%2Fapi");
+    const sent = stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/findings?repo=acme%2Fapi": { body: { findings: [] } },
+      "GET /api/runs?repo=acme%2Fapi": { body: { runs: [] } },
+      // Spend that can't load leaves the page standing.
+      "GET /api/usage": { status: 500 },
+    });
+    start();
+    expect(await screen.findByRole("heading", { level: 1, name: "acme/api" })).toBeTruthy();
+    expect(screen.getByText("Couldn't load")).toBeTruthy();
+    const tabs = within(screen.getByRole("navigation", { name: "acme/api" }));
+    expect(tabs.getAllByRole("link").map((link) => link.textContent)).toEqual([
+      "Summary",
+      "Findings",
+      "Runs",
+    ]);
+    expect(tabs.getByRole("link", { name: "Summary" }).getAttribute("aria-current")).toBe("page");
+    const crumbs = within(screen.getByRole("navigation", { name: "Breadcrumbs" }));
+    expect(crumbs.getByRole("link", { name: "Repositories" }).getAttribute("href")).toBe("/repos");
+    expect(sent.filter(({ path }) => path.includes("repo=")).length).toBe(2);
+  });
+
   it("shows the next page's outline at once, and a page loading itself again until it's done", async () => {
     const answer = heldApi();
     const { nav, main } = start();

@@ -22,7 +22,9 @@ export function Repos({ repos }: { repos: RepoSummary[] }): ReactNode {
         <Table
           headings={["Repository", "Open findings", "Blocking", "Last review", ""]}
           rows={repos.map((repo) => [
-            <strong>{repo.repo}</strong>,
+            <strong>
+              <RouteLink route={{ page: "repos", repo: repo.repo }}>{repo.repo}</RouteLink>
+            </strong>,
             <span className="num">{String(repo.openFindings)}</span>,
             <span className={repo.blocking > 0 ? "sev-blocking" : "muted"}>
               {String(repo.blocking)}

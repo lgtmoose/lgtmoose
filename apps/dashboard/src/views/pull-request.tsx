@@ -17,7 +17,7 @@ import type { Finding, Run } from "../types.js";
 import { Section } from "../ui/section.js";
 import { Ago, useFreshDates } from "./list.js";
 import { DecisionBadge, outcomeTone, RunStatusBadge } from "./review-badges.js";
-import { loadRuns } from "./runs.js";
+import { leavesReview, loadRuns } from "./runs.js";
 
 /** A pull request's runs, newest first, or why they couldn't load: its findings show anyway. */
 export type PullRequestRuns = { runs: Run[] } | { failed: string };
@@ -64,7 +64,7 @@ function Newer({
   const decided = runs.findIndex((run) => run.id === decision?.runId);
   const since = decided === -1 ? runs : runs.slice(0, decided);
   const active = since.find((run) => run.status === "running" || run.status === "queued");
-  const run = active ?? since[0];
+  const run = active ?? since.find((one) => !leavesReview(one)) ?? since[0];
   if (run === undefined) return decision === undefined ? <p>No run has started yet.</p> : undefined;
   if (active === undefined && run.status !== "failed" && run.status !== "turned_away") {
     return undefined;
@@ -148,17 +148,17 @@ export function PullRequestStatus({
   );
 }
 
-const LATEST = 3;
-
-/** The latest few runs, and the way to all of them. */
+/** The latest few runs of a pull request, or of a repository, and the way to all of them. */
 export function LatestRuns({
   repo,
   pr,
   runs,
+  count = 3,
 }: {
   repo: string;
-  pr: number;
+  pr?: number;
   runs: PullRequestRuns;
+  count?: number;
 }): ReactNode {
   if ("failed" in runs || runs.runs.length === 0) return undefined;
   return (
@@ -167,9 +167,17 @@ export function LatestRuns({
       actions={<RouteLink route={{ page: "runs", repo, pr }}>All runs</RouteLink>}
     >
       <ul className="latest-runs">
-        {runs.runs.slice(0, LATEST).map((run) => (
+        {runs.runs.slice(0, count).map((run) => (
           <li key={run.id}>
             <span>
+              {pr === undefined ? (
+                <>
+                  <RouteLink route={{ page: "runs", repo, pr: run.number }}>
+                    {`#${run.number}`}
+                  </RouteLink>
+                  {" · "}
+                </>
+              ) : undefined}
               <code>{shortSha(run.headSha)}</code> · {run.kind} ·{" "}
               <Ago iso={run.startedAt ?? run.createdAt} />
             </span>

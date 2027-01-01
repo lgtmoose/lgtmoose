@@ -209,7 +209,7 @@ export function Usage({
 }
 
 /** A share of a cap, as the meter shows it: a cap of 0 is used up. */
-function shareOf(usd: number, cap: number): number {
+export function shareOf(usd: number, cap: number): number {
   return cap > 0 ? usd / cap : 1;
 }
 
