@@ -365,13 +365,13 @@ describe("a PR's decision (NIC-1145)", () => {
     const requested = agentFindingsMarkdown({
       repo: "acme/app",
       number: 7,
-      findings: [finding()],
+      findings: [finding({ severity: "blocking" }), finding()],
       decision: decision(),
     });
     expect(requested.split("\n").slice(2, 5)).toEqual([
       "Latest decision: Changes requested (shadow) at abc1234 · 1 blocking · 2 should-fix · 0 nits · run 5eba8380",
       "",
-      "It requests changes: every blocking and should-fix finding must be fixed, or declined, before it can approve.",
+      "LGTMoose's next decision can approve only once every blocking and should-fix finding below is fixed or declined.",
     ]);
     // No blocking finding counted: `gate.fail_on: should_fix` made it request changes (NIC-2364).
     const shouldFix = agentFindingsMarkdown({
@@ -381,11 +381,11 @@ describe("a PR's decision (NIC-1145)", () => {
       decision: decision({ blocking: 0, holds: [] }),
     });
     expect(shouldFix).toContain(
-      "It requests changes: this repository fails the check on should-fix findings (gate.fail_on: should_fix), so each must be fixed, or declined, before it can approve.",
+      "LGTMoose's next decision can approve only once every should-fix finding below is fixed or declined.",
     );
-    // It counted a blocking finding the list doesn't show (another reviewer's, a ticket's).
+    // It counted a should-fix finding the list doesn't show (another reviewer's, a ticket's).
     expect(requested).toContain(
-      "The decision counted more findings than are listed here (it can include other reviewers' findings, unmet ticket requirements, or findings answered since).",
+      "The decision counted more findings than are listed here (it can include other reviewers' findings, unmet ticket requirements, or findings declined or closed since).",
     );
     const none = agentFindingsMarkdown({
       repo: "acme/app",
@@ -497,10 +497,10 @@ describe("why a decision held (NIC-1145)", () => {
 
   it("never names approving off with findings or other holds that decided it", () => {
     const blocked = markdown(fromDecide(["blocking"], {}, approveOff));
-    expect(blocked).toContain("It requests changes");
+    expect(blocked).toContain("every blocking finding below is fixed or declined");
     expect(blocked).not.toContain("approving is turned off");
     const shouldFix = markdown(fromDecide(["should_fix"], {}, approveOff));
-    expect(shouldFix).toContain("the should-fix findings must be fixed");
+    expect(shouldFix).toContain("every should-fix finding below is fixed or declined");
     expect(shouldFix).not.toContain("approving is turned off");
     const unfinished = markdown(fromDecide([], { complete: false }, approveOff));
     expect(unfinished).toContain("Approval is held: the review didn't finish");
@@ -510,7 +510,7 @@ describe("why a decision held (NIC-1145)", () => {
   it("says a comment came from an unfinished run or a possible prompt injection, not findings", () => {
     const incomplete = markdown(fromDecide([], { complete: false }));
     expect(incomplete).toContain("Approval is held: the review didn't finish");
-    expect(incomplete).not.toContain("should-fix findings must be fixed");
+    expect(incomplete).not.toContain("is fixed or declined");
     expect(markdown(fromDecide(["nit"], { injectionFlagged: true }))).toContain(
       "A person must look",
     );
@@ -518,7 +518,7 @@ describe("why a decision held (NIC-1145)", () => {
 
   it("keeps the findings' wording when nothing else held it", () => {
     expect(markdown(fromDecide(["should_fix"]))).toContain(
-      "It holds back approval: no finding blocks, but the should-fix findings must be fixed",
+      "only once every should-fix finding below is fixed or declined",
     );
   });
 
@@ -528,7 +528,7 @@ describe("why a decision held (NIC-1145)", () => {
       const text = markdown(fromDecide([severity]));
       expect(text).toContain(notYet);
       // A push may start no review itself (`trigger: command`, `on_push: manual`, a pause).
-      expect(text).toContain("After you push a fix, `review` reads only the changes.");
+      expect(text).toContain("comment `review` if none starts");
     }
     const last = markdown({
       ...fromDecide([]),
@@ -558,7 +558,7 @@ describe("why a decision held (NIC-1145)", () => {
     const oldRequest = markdown({ ...base, decision: "request_changes", holds: undefined }, [
       finding({ severity: "blocking" }),
     ]);
-    expect(oldRequest).toContain("every blocking finding must be fixed");
+    expect(oldRequest).toContain("every blocking finding below is fixed or declined");
     expect(oldRequest).toContain("Whether anything else holds approval isn't known here");
   });
 
@@ -574,164 +574,190 @@ describe("why a decision held (NIC-1145)", () => {
     expect(decisionMeaning({ ...base, holds: [] }, []).join()).toContain(other);
   });
 
-  it("says what was raised or reopened after an approval, and that it takes a new review", () => {
+  const open = { source: "self", status: "open", ruleCategory: "correctness" } as const;
+  const NEXT_REVIEW =
+    "The next review reads only what changed, and checks the fixes: comment `review` if none starts. Don't ask for a `full review` while anything else holds approval; a large pull request needs one, last.";
+
+  it("says what still counts after an approval too, by severity, and what checks it", () => {
     const approved: RunDecision = { ...base, decision: "approve", holds: [] };
-    const raised = { severity: "blocking", source: "verify", status: "open" } as const;
-    const reopened = { severity: "should_fix", source: "self", status: "open" } as const;
-    const then =
-      "must be fixed, or declined. Then it takes a new review to decide again: comment `review`.";
-    expect(decisionMeaning(approved, [raised])).toEqual([
-      `A blocking finding has been raised or reopened since: it ${then}`,
+    const only = (names: string) =>
+      `LGTMoose's next decision can approve only once every ${names} finding below is fixed or declined.`;
+    const reopened = { ...open, severity: "should_fix" } as const;
+    const blocking = { ...open, severity: "blocking" } as const;
+    expect(decisionMeaning(approved, [reopened])).toEqual([only("should-fix"), NEXT_REVIEW]);
+    expect(decisionMeaning(approved, [reopened, blocking])).toEqual([
+      only("blocking and should-fix"),
+      NEXT_REVIEW,
     ]);
-    expect(decisionMeaning(approved, [reopened])).toEqual([
-      `A should-fix finding has been raised or reopened since: it ${then}`,
+    // A review closes none of a verify run's.
+    expect(decisionMeaning(approved, [{ ...blocking, source: "verify" }])).toEqual([
+      only("blocking"),
+      "A verify run's finding isn't closed by a review, but by a later verify run that passes: comment `@lgtmoose verify`.",
     ]);
-    expect(decisionMeaning(approved, [raised, reopened])).toEqual([
-      `Blocking and should-fix findings have been raised or reopened since: they ${then}`,
-    ]);
-    for (const listed of [
-      { ...raised, status: "outdated" },
-      { ...raised, source: "human" },
-      { ...raised, severity: "nit" },
-      { ...raised, severity: "should_fix" },
-    ] as const) {
-      expect(decisionMeaning(approved, [listed]).join()).toContain("nothing left to ask for");
+  });
+
+  it("counts an outdated finding about money or security, and no other (NIC-1769)", () => {
+    const decided = fromDecide(["should_fix"]);
+    const outdated = (ruleCategory: string) => [
+      { ...open, severity: "should_fix" as const, status: "outdated" as const, ruleCategory },
+    ];
+    for (const category of ["money", "authz", "tenant_scoping", "secrets", "security"]) {
+      expect(decisionMeaning(decided, outdated(category)).join()).toContain("every should-fix");
+      expect(countsNote(decided, outdated(category))).toBeUndefined();
     }
+    expect(decisionMeaning(decided, outdated("correctness")).join()).not.toContain("every");
+    expect(countsNote(decided, outdated("correctness"))).toBeDefined();
   });
 
-  it("names the should-fix findings with the blocking ones", () => {
-    expect(markdown(fromDecide(["blocking", "should_fix"]))).toContain(
-      "every blocking and should-fix finding must be fixed, or declined",
-    );
-    expect(markdown(fromDecide(["blocking"]))).toContain("every blocking finding must be fixed");
-  });
-
-  it("asks for a new review once every finding it counted is answered", () => {
+  it("claims neither why nothing counts any more nor that a review would help", () => {
     for (const severity of ["blocking", "should_fix"] as const) {
-      const text = markdown(fromDecide([severity]), []);
-      expect(text).toContain("so a new review is needed: comment `review`.");
-      // What the list can't show may still hold it, so it doesn't promise an approval.
-      expect(text).toContain("can still hold approval");
-      expect(text).not.toContain("must be fixed");
+      expect(decisionMeaning(fromDecide([severity]), [])).toEqual([
+        "None of LGTMoose's own findings listed here holds approval now. If one was just declined or closed, comment `review`, unless one is already running. Otherwise it's something that isn't listed here, such as a ticket's requirement or another reviewer's comment: settle that first.",
+      ]);
     }
   });
 
-  // Every decision the gate can make, with its findings as they were, answered, or with more
-  // raised or reopened since. Each rule compares the words with what the gate would count now.
-  it("agrees with the gate, whatever it decided and whatever changed since", () => {
-    const own = { source: "self", status: "open" } as const;
-    const ignored = [
-      { severity: "should_fix", source: "verify", status: "open" },
-      { severity: "blocking", source: "self", status: "outdated" },
-      { severity: "blocking", source: "human", status: "open" },
-      { severity: "nit", ...own },
+  // Each decision the gate can make, with any one or two findings listed now that count, or none.
+  // What counts is written out here, as the pipeline counts it, and not taken from the code.
+  it("agrees with the gate, whatever it decided and whatever is listed now", () => {
+    const blocking = { ...open, severity: "blocking" } as const;
+    const shouldFix = { ...open, severity: "should_fix" } as const;
+    const claimed = { fixClaimedAt: "2026-12-01T00:00:00.000Z" };
+    const counting = [
+      blocking,
+      shouldFix,
+      { ...blocking, ...claimed },
+      { ...shouldFix, ...claimed },
+      { ...blocking, status: "outdated", ruleCategory: "security" },
+      { ...shouldFix, status: "outdated", ruleCategory: "money" },
+      { ...blocking, source: "verify" },
     ] as const;
+    const ignored = [
+      { ...shouldFix, source: "verify" },
+      { ...blocking, status: "outdated" },
+      { ...blocking, source: "human" },
+      { ...open, severity: "nit" },
+      { ...open, severity: "nit", status: "outdated", ruleCategory: "security" },
+    ] as const;
+    const listings = [
+      [],
+      ...counting.map((one) => [one]),
+      ...counting.flatMap((one, index) => counting.slice(index + 1).map((other) => [one, other])),
+    ];
+    const contexts = [
+      {},
+      { complete: false },
+      { injectionFlagged: true },
+      { complete: false, injectionFlagged: true },
+      { draft: true },
+      { fullReviewRequired: true },
+      { humanApprovalRequired: true },
+    ];
     const sets = [[], ["blocking"], ["should_fix"], ["blocking", "should_fix"]] as const;
     const wrong = new Set<string>();
     let cases = 0;
     for (const failOn of ["blocking", "should_fix"])
-      for (const approve of [true, false])
-        for (const bits of Array.from({ length: 32 }, (_, index) => index))
-          for (const ours of sets)
-            for (const unlisted of sets)
-              for (const now of sets)
+      for (const approve of [true, false]) {
+        const { gate, labels } = parseRepoConfig({ gate: { fail_on: failOn, approve } });
+        for (const over of contexts) {
+          const context = { complete: true, injectionFlagged: false, headMoved: false, ...over };
+          const gated = (severities: readonly ("blocking" | "should_fix")[]) =>
+            decide(
+              severities.map((severity) => ({ severity })),
+              context,
+              { gate, labels },
+            );
+          // What only the decision saw, such as a ticket's requirement, and may still hold it.
+          for (const unlisted of sets)
+            for (const ours of sets)
+              for (const now of listings)
                 for (const recorded of [true, false]) {
-                  const { gate, labels } = parseRepoConfig({ gate: { fail_on: failOn, approve } });
-                  const on = (bit: number) => (bits & (1 << bit)) !== 0;
-                  const context = {
-                    complete: !on(0),
-                    injectionFlagged: on(1),
-                    draft: on(2),
-                    fullReviewRequired: on(3),
-                    humanApprovalRequired: on(4),
-                    headMoved: false,
-                  };
-                  const gated = (...severities: ("blocking" | "should_fix")[]) =>
-                    decide(
-                      severities.map((severity) => ({ severity })),
-                      context,
-                      { gate, labels },
-                    );
-                  const { outcome, counts, holds } = gated(...ours, ...unlisted);
+                  const { outcome, counts, holds } = gated([...ours, ...unlisted]);
                   if (outcome === "skipped") throw new Error("not a recorded decision");
+                  const again = gated([...now.map(({ severity }) => severity), ...unlisted]);
                   const kept = {
                     blocking: counts.blocking,
                     shouldFix: counts.should_fix,
                     nits: counts.nit,
                     holds,
                   };
+                  const none = { blocking: undefined, shouldFix: undefined, nits: undefined };
                   const lines = decisionMeaning(
-                    {
-                      ...base,
-                      blocking: undefined,
-                      shouldFix: undefined,
-                      decision: outcome,
-                      ...(recorded ? kept : {}),
-                    },
-                    [...ignored, ...now.map((severity) => ({ severity, ...own }))],
+                    { ...base, ...none, decision: outcome, ...(recorded ? kept : {}) },
+                    [...ignored, ...now],
                   );
                   const text = lines.join("\n");
-                  const toFix = lines
-                    .filter((line) => line.includes("must be fixed"))
-                    .join()
-                    .toLowerCase();
+                  const toFix = lines.find((line) => line.includes("is fixed or declined")) ?? "";
+                  const has = (severity: string) => now.some((one) => one.severity === severity);
+                  const byReview = now.some((one) => one.source !== "verify");
                   const counted = counts.blocking + counts.should_fix > 0;
-                  const nothingLeft = /nothing left|Nothing needs fixing/.test(text);
+                  const nothingLeft = text.includes("nothing left to ask for");
+                  const asks = lines.filter(
+                    (line) => line.includes("`review`") && !line.startsWith("Approval is held"),
+                  );
+                  const flat = asks.some(
+                    (line) => !/if none starts|unless one is already running/.test(line),
+                  );
                   const rules = {
                     "says something, once":
                       lines.length > 0 && new Set(lines).size === lines.length,
-                    "names each open severity": now.every((severity) =>
-                      toFix.includes(severity === "blocking" ? "blocking" : "should-fix"),
-                    ),
-                    "names each counted severity while one is open":
+                    "names the severities that count now, and only those":
+                      toFix.includes("blocking") === has("blocking") &&
+                      toFix.includes("should-fix") === has("should_fix"),
+                    "says nothing is left only, and always, after an approval with none counting":
+                      nothingLeft === (outcome === "approve" && now.length === 0),
+                    "never says nothing needs fixing with one counting":
+                      now.length === 0 || !text.includes("Nothing needs fixing"),
+                    "says flatly to ask for a review only when it could decide otherwise":
+                      !flat || again.outcome !== outcome,
+                    "mentions a review whenever one could decide otherwise":
                       !recorded ||
-                      now.length === 0 ||
-                      ((counts.blocking === 0 || toFix.includes("blocking")) &&
-                        (counts.should_fix === 0 || toFix.includes("should-fix"))),
-                    "asks to fix nothing that isn't open": now.length > 0 || toFix === "",
-                    "never says nothing is left with a finding open":
-                      now.length === 0 || !nothingLeft,
-                    "says nothing is left where the gate approved and would still":
-                      outcome !== "approve" || now.length > 0 || text.includes("nothing left"),
-                    "never says nothing is left where it didn't approve":
-                      outcome === "approve" || !text.includes("nothing left"),
-                    "asks for a new review once all it counted are answered":
+                      again.outcome === outcome ||
+                      asks.length > 0 ||
+                      (now.length > 0 && !byReview),
+                    "says that a review checks the fixes only for what one can close":
+                      text.includes("checks the fixes") === byReview,
+                    "says a verify run closes its own":
+                      text.includes("`@lgtmoose verify`") ===
+                      now.some((one) => one.source === "verify"),
+                    "allows for what isn't listed once nothing listed counts":
                       !recorded ||
                       !counted ||
                       now.length > 0 ||
-                      text.includes("a new review is needed"),
+                      text.includes("something that isn't listed here"),
                     "says each hold, unless it's only approving off":
                       !recorded ||
-                      lines.length >=
-                        holds.filter((hold) => hold !== "approve_disabled").length +
-                          (counted || now.length > 0 ? 1 : 0),
+                      holds.filter((hold) => hold !== "approve_disabled").length ===
+                        lines.filter((line) =>
+                          /^(Approval (is held|waits)|A person must)/.test(line),
+                        ).length,
                   };
                   cases += 1;
                   for (const [rule, kept] of Object.entries(rules)) {
-                    if (!kept) wrong.add(`${rule}: ${outcome}, open now: ${now.join()}: ${text}`);
+                    if (!kept) wrong.add(`${rule}: ${outcome}, ${JSON.stringify(now)}: ${text}`);
                   }
                 }
-    expect([...wrong]).toEqual([]);
-    expect(cases).toBe(2 * 2 * 32 * 4 * 4 * 4 * 2);
+        }
+      }
+    expect([...wrong].slice(0, 5)).toEqual([]);
+    expect(cases).toBe(2 * 2 * 7 * 4 * 4 * 29 * 2);
   });
 
   it("notes counts beyond the open findings listed, and only then", () => {
-    const listed = [{ severity: "blocking" as const, source: "self" as const }];
+    const listed = [{ ...open, severity: "blocking" as const }];
     expect(countsNote({ ...base, blocking: 1 }, listed)).toBeUndefined();
     expect(countsNote({ ...base, blocking: 2 }, listed)).toBe(
-      "The decision counted more findings than are listed here (it can include other reviewers' findings, unmet ticket requirements, or findings answered since).",
+      "The decision counted more findings than are listed here (it can include other reviewers' findings, unmet ticket requirements, or findings declined or closed since).",
     );
     // An outdated one is listed, but it isn't open: it doesn't count towards the decision.
-    const outdated = [
-      { severity: "blocking" as const, source: "self" as const, status: "outdated" as const },
-    ];
+    const outdated = [{ ...open, severity: "blocking" as const, status: "outdated" as const }];
     expect(countsNote({ ...base, blocking: 1 }, outdated)).toBeDefined();
     expect(countsNote(undefined, listed)).toBeUndefined();
   });
 
   it("counts a verify finding only when it's blocking, as the decision does (NIC-1399)", () => {
     const verify = (severity: "blocking" | "should_fix") => [
-      { severity, source: "verify" as const },
+      { ...open, severity, source: "verify" as const },
     ];
     // The decision's one should-fix is a ticket gap, say: the verify finding isn't it.
     expect(countsNote({ ...base, blocking: 0, shouldFix: 1 }, verify("should_fix"))).toBeDefined();

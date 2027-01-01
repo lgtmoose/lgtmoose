@@ -1,4 +1,4 @@
-import { isProtectedCategory } from "./categories.js";
+import { isMoneyOrSecurity, isProtectedCategory } from "./categories.js";
 import { blockerText, orgOption, type FindingBlocker } from "./finding-blocker.js";
 
 export {
@@ -210,10 +210,6 @@ const HOLD_MEANING: Readonly<Record<Exclude<RunHold, "approve_disabled">, string
     "Approval waits for a person: this pull request changes paths, or more lines, that the repository wants a person to approve (gate.human_approval). Another review won't approve it: ask a person to review it.",
 };
 
-/** Said with findings to fix, so an agent doesn't ask for a full review after each fix (NIC-2607). */
-const FULL_REVIEW_LAST =
-  "After you push a fix, `review` reads only the changes. Don't ask for a `full review` while anything else holds approval; a large pull request needs one, last.";
-
 /** Said of a hold this version has no words for, so that it's never left out. */
 const OTHER_HOLD =
   "There's another reason approval is held, which isn't known here: see the review on GitHub.";
@@ -227,62 +223,55 @@ const NOTHING_TO_FIX: readonly RunHold[] = [
   "human_approval_required",
 ];
 
-type ListedFinding = Pick<AgentFinding, "severity" | "source" | "status">;
+type ListedFinding = Pick<AgentFinding, "severity" | "source" | "status" | "ruleCategory">;
 
 /**
- * The open findings listed that the gate would count: LGTMoose's own, still at their line. It
- * counts a verify run's only when it's blocking (NIC-1399).
+ * The findings listed that the gate would count: LGTMoose's own, a verify run's only when it's
+ * blocking (NIC-1399), and one whose line has gone only when it's about money or security, at
+ * should-fix or above (NIC-1769).
  */
 function countedByGate(listed: readonly ListedFinding[]): ListedFinding[] {
   return listed.filter(
-    (finding) =>
-      isOwnFinding(finding) &&
-      finding.status !== "outdated" &&
-      (finding.source !== "verify" || finding.severity === "blocking"),
+    ({ severity, source, status, ruleCategory }) =>
+      isOwnFinding({ source }) &&
+      (source !== "verify" || severity === "blocking") &&
+      (status !== "outdated" || (severity !== "nit" && isMoneyOrSecurity(ruleCategory))),
   );
 }
 
-/** What the findings leave to do, those the decision counted and those still open. */
+/**
+ * What the findings leave to do. The list can't say why one is gone, what else was counted, or
+ * whether a review is running, so the words don't claim to know.
+ */
 function findingsMeaning(decision: RunDecision, listed: readonly ListedFinding[]): string[] {
+  const open = countedByGate(listed).filter(({ severity }) => severity !== "nit");
+  const names = [
+    open.some(({ severity }) => severity === "blocking") ? "blocking" : "",
+    open.some(({ severity }) => severity === "should_fix") ? "should-fix" : "",
+  ].filter(Boolean);
+  if (names.length > 0) {
+    const lines = [
+      `LGTMoose's next decision can approve only once every ${names.join(" and ")} finding below is fixed or declined.`,
+    ];
+    if (open.some(({ source }) => source !== "verify")) {
+      // So that an agent doesn't ask for a full review after each fix (NIC-2607).
+      lines.push(
+        "The next review reads only what changed, and checks the fixes: comment `review` if none starts. Don't ask for a `full review` while anything else holds approval; a large pull request needs one, last.",
+      );
+    }
+    if (open.some(({ source }) => source === "verify")) {
+      lines.push(
+        "A verify run's finding isn't closed by a review, but by a later verify run that passes: comment `@lgtmoose verify`.",
+      );
+    }
+    return lines;
+  }
   const { decision: outcome, blocking = 0, shouldFix = 0 } = decision;
-  const counted = countedByGate(listed);
-  const open = (severity: AgentFinding["severity"]) =>
-    counted.some((finding) => finding.severity === severity);
-  const anyOpen = open("blocking") || open("should_fix");
   // A run from before counts were kept requested changes for a finding all the same.
-  const anyCounted = blocking > 0 || shouldFix > 0 || outcome === "request_changes";
-  if (outcome === "approve" || !anyCounted) {
-    if (!anyOpen) return [];
-    const both = open("blocking") && open("should_fix");
-    const raised = both
-      ? "Blocking and should-fix findings have been raised or reopened since: they"
-      : `A ${open("blocking") ? "blocking" : "should-fix"} finding has been raised or reopened since: it`;
-    // Raised by a verify run, say, or its thread was reopened: neither starts a review.
-    return [
-      `${raised} must be fixed, or declined. Then it takes a new review to decide again: comment \`review\`.`,
-    ];
-  }
-  const means = outcome === "request_changes" ? "It requests changes" : "It holds back approval";
-  if (!anyOpen) {
-    return [
-      `${means}, but none of LGTMoose's own findings that it counted is still open, so a new review is needed: comment \`review\`. Something that isn't listed here, such as a ticket's missing requirement or another reviewer's comment, can still hold approval.`,
-    ];
-  }
-  const blocks = blocking > 0 || open("blocking") || decision.blocking === undefined;
-  const all =
-    shouldFix > 0 || open("should_fix") ? "blocking and should-fix finding" : "blocking finding";
-  if (blocks) {
-    return [
-      `${means}: every ${all} must be fixed, or declined, before it can approve.`,
-      FULL_REVIEW_LAST,
-    ];
-  }
-  // Without a blocking finding, only `gate.fail_on: should_fix` requests changes (NIC-2364).
+  const counted = blocking > 0 || shouldFix > 0 || outcome === "request_changes";
+  if (outcome === "approve" || !counted) return [];
   return [
-    outcome === "request_changes"
-      ? `${means}: this repository fails the check on should-fix findings (gate.fail_on: should_fix), so each must be fixed, or declined, before it can approve.`
-      : `${means}: no finding blocks, but the should-fix findings must be fixed, or declined, before it can approve.`,
-    FULL_REVIEW_LAST,
+    "None of LGTMoose's own findings listed here holds approval now. If one was just declined or closed, comment `review`, unless one is already running. Otherwise it's something that isn't listed here, such as a ticket's requirement or another reviewer's comment: settle that first.",
   ];
 }
 
@@ -340,7 +329,7 @@ export function decisionMeaning(decision: RunDecision, listed: readonly ListedFi
 /**
  * Said when the decision counted more findings, at some severity, than are listed here open
  * (NIC-1145): its counts can include other reviewers' findings, unmet ticket requirements, or
- * findings answered since. Undefined when they don't exceed what's listed, or weren't kept.
+ * findings declined or closed since. Undefined when they don't exceed what's listed, or weren't kept.
  */
 export function countsNote(
   decision: RunDecision | undefined,
@@ -355,7 +344,7 @@ export function countsNote(
     (decision.shouldFix ?? 0) > of("should_fix") ||
     (decision.nits ?? 0) > of("nit");
   return more
-    ? "The decision counted more findings than are listed here (it can include other reviewers' findings, unmet ticket requirements, or findings answered since)."
+    ? "The decision counted more findings than are listed here (it can include other reviewers' findings, unmet ticket requirements, or findings declined or closed since)."
     : undefined;
 }
 
