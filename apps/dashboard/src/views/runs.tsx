@@ -16,6 +16,27 @@ export function loadRuns(
   return api<{ runs: Run[] }>(`/api/runs${findingsQuery(repo, pr)}`);
 }
 
+/** Why a run was turned away when a review is still owed; the other reasons leave nothing to do. */
+const WAITING: readonly (string | undefined)[] = [
+  "trigger",
+  "checks",
+  "spend_cap",
+  "size_limit",
+  "credentials_required",
+];
+
+export const unfinished = (run: Run): boolean =>
+  ["queued", "running", "failed"].includes(run.status) ||
+  (run.status === "turned_away" && WAITING.includes(run.turnedAway));
+
+/**
+ * Whether a run says nothing of where the pull request's review stands, so the one before it does:
+ * turned away with nothing owed, or superseded. A run that only answers someone ends superseded;
+ * one a push stopped has that push's run after it.
+ */
+export const leavesReview = (run: Run): boolean =>
+  run.status === "superseded" || (run.status === "turned_away" && !unfinished(run));
+
 /** A run's decision (NIC-1145): "Comment (shadow)" as a badge and its counts, or "—". */
 function Decision({ run }: { run: Run }): ReactNode {
   if (run.decision === undefined) return "—";

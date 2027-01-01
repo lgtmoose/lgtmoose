@@ -17,7 +17,7 @@ import { loadFindings } from "./findings.js";
 import { Ago, useFreshDates } from "./list.js";
 import { LatestRuns } from "./pull-request.js";
 import { RunStatusBadge } from "./review-badges.js";
-import { loadRuns } from "./runs.js";
+import { leavesReview, loadRuns, unfinished } from "./runs.js";
 import { loadUsage, shareOf } from "./usage.js";
 
 export interface RepositoryData {
@@ -41,19 +41,6 @@ export async function loadRepository(repo: string): Promise<RepositoryData> {
   ]);
   return { findings, runs, spend };
 }
-
-/** Why a run was turned away when a review is still owed; the other reasons leave nothing to do. */
-const WAITING: readonly (string | undefined)[] = [
-  "trigger",
-  "checks",
-  "spend_cap",
-  "size_limit",
-  "credentials_required",
-];
-
-const unfinished = (run: Run): boolean =>
-  ["queued", "running", "failed"].includes(run.status) ||
-  (run.status === "turned_away" && WAITING.includes(run.turnedAway));
 
 /** When a run started, or was queued: what its row in the latest runs says. */
 const startOf = (run: Run): string => run.startedAt ?? run.createdAt;
@@ -83,7 +70,7 @@ function pullRequestsOf(findings: readonly Finding[], runs: readonly Run[]): Pul
   const seen = new Set<number>();
   // Newest first, as the API lists them.
   for (const run of runs) {
-    if (seen.has(run.number) || (run.status === "turned_away" && !unfinished(run))) continue;
+    if (seen.has(run.number) || leavesReview(run)) continue;
     seen.add(run.number);
     if (!unfinished(run) && !pulls.has(run.number)) continue;
     const one = pull(run.number);
