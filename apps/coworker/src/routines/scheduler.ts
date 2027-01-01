@@ -14,8 +14,8 @@ export const MAX_DUE_PER_PASS = 50;
  */
 export const RUN_BUDGET_MS = 40_000;
 
-/** The time a pass keeps to send one DM: two calls, each up to the Slack client's timeout. */
-export const TELL_BUDGET_MS = 20_000;
+/** The time a pass keeps to send one DM: two calls of up to 10 seconds, and the 15 a DM may wait out a rate limit. */
+export const TELL_BUDGET_MS = 35_000;
 
 /** The longest a pass waits to post a header again after Slack rate-limits it (NIC-1966). */
 export const MAX_RETRY_WAIT_MS = 5_000;
@@ -142,6 +142,17 @@ export function nextRunOf(routine: Routine, now: Date): Date | undefined {
  * creator's rights, the spend cap and the audience check apply then (NIC-1959).
  */
 export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerResult> {
+  const stopped: DueRoutine[] = [];
+  try {
+    return await startDue(deps, stopped);
+  } finally {
+    // Also when the pass failed: no later pass looks at a paused routine.
+    for (const routine of stopped) await tellStopped(deps, routine);
+  }
+}
+
+/** The pass, which adds each routine it paused to `stopped`. */
+async function startDue(deps: SchedulerDeps, stopped: DueRoutine[]): Promise<SchedulerResult> {
   const now = deps.now();
   // Read before the claim, so a failed read claims nothing and every due run waits for the next
   // pass.
@@ -161,7 +172,6 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
   let skipped = 0;
   let failed = 0;
   let pausedRoutines = 0;
-  const stopped: DueRoutine[] = [];
   // One claim at a time, each only while the pass has time to start it (NIC-1966), so a slow
   // Slack never leaves a claimed run unstarted and unlogged when the pass is cut off.
   for (let claimed = 0; claimed < MAX_DUE_PER_PASS; claimed += 1) {
@@ -206,7 +216,6 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
   // A wake-up that can't be sent throws, so the pass fails and its alarm fires: the runs are
   // queued, and a later pass wakes a worker for them (`wakeForLeftWork`, NIC-2385).
   if (started > 0) await deps.wake();
-  for (const routine of stopped) await tellStopped(deps, routine);
   return { started, skipped, failed, paused: pausedRoutines };
 }
 

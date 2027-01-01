@@ -297,6 +297,12 @@ describe("the routine scheduler (NIC-1961)", () => {
     },
   );
 
+  it("tells it also when the pass fails later (NIC-2704)", async () => {
+    const { deps: d, log } = deps([due(7), due(8)], { failPost: "gone", failClaim: 2 });
+    await expect(startDueRoutines(d)).rejects.toThrow("connection terminated");
+    expect(log.filter((line) => line.startsWith("dm "))).toHaveLength(1);
+  });
+
   it("names a fix that works for the place the routine was in (NIC-2704)", () => {
     expect(routineStoppedText(due(7))).toContain("make sure I'm in that channel");
     const direct = routineStoppedText({ ...due(7), channelId: "D1" });
