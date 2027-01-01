@@ -30,6 +30,7 @@ function setup(
     /** People the coworker would refuse. */
     refused?: string[];
     messages?: ChannelMessage[];
+    cut?: boolean;
   } = {},
 ) {
   const log: string[] = [];
@@ -57,7 +58,10 @@ function setup(
     channelGone: () => options.gone === true,
     history: async (channelId, since) => {
       log.push(`read ${channelId} since ${since.toISOString()}`);
-      return options.messages ?? [question(second), question(first)];
+      return {
+        messages: options.messages ?? [question(second), question(first)],
+        cut: options.cut === true,
+      };
     },
     mayAsk: async (userId) => options.refused?.includes(userId) !== true,
     post: async (channelId, text, threadId) => {
@@ -93,6 +97,15 @@ describe("sendFollowUps (NIC-1982)", () => {
     const { deps, log } = setup({ announcedAt: new Date("2026-12-01T00:00:00Z"), messages: [] });
     await sendFollowUps(deps);
     expect(log).toEqual(["read C1 since 2027-01-03T12:00:00.000Z"]);
+  });
+
+  it("passes over a question soon after the first message read, as its asker may have asked before (NIC-2679)", async () => {
+    const alert = { ts: at("2027-01-04T08:45:00Z"), bot_id: "B1" };
+    const busy = setup({ messages: [question(second), alert], cut: true });
+    expect(await sendFollowUps(busy.deps)).toMatchObject({ offered: 0 });
+    // Not after the announcement, which would take the first half hour's questions out for good.
+    const soon = setup({ messages: [question(at("2027-01-04T06:20:00Z"))] });
+    expect(await sendFollowUps(soon.deps)).toMatchObject({ offered: 1 });
   });
 
   it("passes over a question that had its offer", async () => {

@@ -24,8 +24,11 @@ export interface FollowUpDeps {
   monthSpent(): Promise<boolean>;
   /** Whether the error says the bot can't post in the channel: not in it, or archived or deleted. */
   channelGone(error: unknown): boolean;
-  /** The channel's latest messages since `since`. */
-  history(channelId: string, since: Date): Promise<readonly ChannelMessage[]>;
+  /** The channel's latest messages since `since`. `cut`: there are older ones it left out. */
+  history(
+    channelId: string,
+    since: Date,
+  ): Promise<{ readonly messages: readonly ChannelMessage[]; readonly cut: boolean }>;
   /** Whether the coworker would take a question from this person, so an offer isn't then refused. */
   mayAsk(userId: string): Promise<boolean>;
   /** Posts in the channel, or in the thread of the message `threadId`. Resolves when it was posted. */
@@ -107,7 +110,11 @@ async function checkChannel(
     return false;
   }
   const since = new Date(Math.max(announcedAt.getTime(), now.getTime() - QUESTION_MAX_AGE_MS));
-  const questions = unansweredQuestions(await deps.history(channelId, since), now);
+  const { messages, cut } = await deps.history(channelId, since);
+  const readFrom = cut
+    ? Math.min(...messages.map(({ ts }) => Number(ts) * 1000))
+    : now.getTime() - QUESTION_MAX_AGE_MS;
+  const questions = unansweredQuestions(messages, now, new Date(readFrom));
   for (const { messageId, userId } of questions) {
     if (deps.timeLeft() < QUESTION_BUDGET_MS) return false;
     // Not recorded, so it takes none of the day's offers (NIC-2253).

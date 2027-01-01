@@ -14,8 +14,8 @@ const ask = (extra: Partial<ChannelMessage> = {}): ChannelMessage => ({
 });
 
 /** The ids of the questions found. */
-const unansweredQuestions = (messages: readonly ChannelMessage[], at: Date) =>
-  findQuestions(messages, at).map((question) => question.messageId);
+const unansweredQuestions = (messages: readonly ChannelMessage[], at: Date, readFrom?: Date) =>
+  findQuestions(messages, at, readFrom).map((question) => question.messageId);
 
 describe("unansweredQuestions (NIC-1982)", () => {
   it("names who asked (NIC-2253)", () => {
@@ -29,7 +29,7 @@ describe("unansweredQuestions (NIC-1982)", () => {
 
   it.each<[string, Partial<ChannelMessage>]>([
     ["is too recent", { ts: ago(119) }],
-    ["is over a day old", { ts: ago(24 * 60 + 1) }],
+    ["is about a day old", { ts: ago(23.5 * 60 + 1) }],
     ["has a reply", { reply_count: 1 }],
     ["has a reaction", { reactions: [{ name: "eyes" }] }],
     ["comes from a bot", { bot_id: "B1" }],
@@ -54,6 +54,42 @@ describe("unansweredQuestions (NIC-1982)", () => {
     "배포가 왜 실패했나요?",
   ])("picks a Chinese, Japanese or Korean question (NIC-2519): %s", (text) => {
     expect(unansweredQuestions([ask({ text })], now)).toHaveLength(1);
+  });
+
+  it("picks the first of the questions one person asks close together (NIC-2679)", () => {
+    const first = ask({ text: "Is staging down for anyone else?" });
+    const second = (extra: Partial<ChannelMessage> = {}) =>
+      ask({ ts: ago(160), text: "Can anyone help?", ...extra });
+    expect(unansweredQuestions([first, second()], now)).toEqual([ago(180)]);
+    expect(unansweredQuestions([first, second({ subtype: "file_share" })], now)).toHaveLength(1);
+    expect(unansweredQuestions([first, second({ reply_count: 1 })], now)).toEqual([]);
+    const mention = { text: "<@UBOT> is it down?", reply_count: 1 };
+    expect(unansweredQuestions([first, second(mention)], now)).toEqual([]);
+    const short = { text: "anyone?", reply_count: 1 };
+    expect(unansweredQuestions([first, second(short)], now)).toEqual([]);
+    const answered = { ...first, subtype: "file_share", reply_count: 1 };
+    expect(unansweredQuestions([answered, second()], now)).toEqual([]);
+    expect(unansweredQuestions([{ ...answered, text: "DB down?" }, second()], now)).toEqual([]);
+    // Each goes by the half hour before it, so the offer stays put when the first is out of sight.
+    const chain = [ago(180), ago(160), ago(140), ago(120)].map((ts) => second({ ts }));
+    expect(unansweredQuestions(chain, now)).toEqual([ago(180)]);
+    const later = new Date(now.getTime() - 179 * 60_000);
+    expect(unansweredQuestions(chain.slice(1), now, later)).toEqual([]);
+    const next = second({ ts: ago(149) });
+    expect(unansweredQuestions([{ ...first, reply_count: 1 }, next], now)).toEqual([ago(149)]);
+    // A reply to what they said about it, or to a question since edited into a statement.
+    const said = second({ text: "I get a 503 on login", reply_count: 1 });
+    expect(unansweredQuestions([first, said], now)).toEqual([]);
+    const thanked = second({ text: "Morning all", reactions: [{ name: "wave" }] });
+    expect(unansweredQuestions([first, thanked], now)).toEqual([ago(180)]);
+    const style = { strike: true };
+    const struck = second({ blocks: [{ elements: [{ type: "text", text: "help", style }] }] });
+    expect(unansweredQuestions([first, struck], now)).toEqual([]);
+    const chat = [second({ text: "really?" }), ask({ user: "U2", ts: ago(145), text: "yes" })];
+    expect(unansweredQuestions([first, ...chat], now)).toEqual([ago(180)]);
+    // One that can't be picked itself, such as to a person, doesn't stand for a later one.
+    const toBen = { ...first, text: "<@U2> is staging down?" };
+    expect(unansweredQuestions([toBen, second()], now)).toEqual([ago(160)]);
   });
 
   it("skips a message with struck-out text (NIC-2680)", () => {

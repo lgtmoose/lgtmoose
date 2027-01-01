@@ -43,41 +43,52 @@ const CJK = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/gu;
  * full-width one counts whatever follows it (NIC-2519).
  */
 const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|$)/;
-
 /**
- * The unanswered questions in a channel's messages, oldest first (NIC-1982). Plain
+ * The unanswered questions in a channel's messages since `readFrom`, oldest first (NIC-1982). Plain
  * rules and no model: a person's message that holds a question, has waited two hours to a day,
- * and that no one has replied to, reacted to or spoken after for half an hour. A question that
- * mentions someone waits for them, so it isn't picked, nor is one with struck-out text, whose asker
- * went back to it (NIC-2680). A bot's message never is, so two bots can't
- * set each other off.
+ * and that no one has replied to, reacted to or spoken after for half an hour. It is passed over
+ * when its asker asked another in the half hour before it, or when one of their messages within half
+ * an hour of it may have settled it: a question typed over several gets one offer at most (NIC-2679).
+ * A question that mentions someone waits for them, so it isn't picked, nor is one with struck-out
+ * text, whose asker went back to it (NIC-2680). A bot's message never is, so two bots can't set each
+ * other off.
  */
 export function unansweredQuestions(
   messages: readonly ChannelMessage[],
   now: Date,
+  readFrom = new Date(now.getTime() - QUESTION_MAX_AGE_MS),
 ): OpenQuestion[] {
   const people = messages.flatMap((message) => {
     const { ts, user } = message;
     if (typeof ts !== "string" || typeof user !== "string") return [];
     if (message.bot_id !== undefined || user === "USLACKBOT") return [];
     if (!WRITTEN_SUBTYPES.includes(message.subtype)) return [];
-    return [{ message, ts, user, at: Number(ts) * 1000 }];
+    const text = typeof message.text === "string" ? message.text : "";
+    return [{ message, ts, user, text, at: Number(ts) * 1000 }];
   });
+  type Said = (typeof people)[number];
+  const maybeSettled = ({ message, user, text, at }: Said) =>
+    Boolean(message.reply_count) ||
+    struckOut(message.blocks) ||
+    (asks(text, 1) && Array.isArray(message.reactions) && message.reactions.length > 0) ||
+    // What is said after a short one, such as "really?", tells nothing about the others.
+    (asks(text) &&
+      people.some(
+        (other) => other.user !== user && other.at > at && other.at - at <= ANSWER_WINDOW_MS,
+      ));
+  const pickable = ({ message, text }: Said) =>
+    message.subtype === undefined && !/<@|<!subteam/.test(text) && asks(text);
   return people
-    .filter(({ message, user, at }) => {
-      const age = now.getTime() - at;
+    .filter((said) => {
+      const near = people.filter(
+        (other) => other.user === said.user && Math.abs(other.at - said.at) <= ANSWER_WINDOW_MS,
+      );
       return (
-        age >= QUESTION_MIN_AGE_MS &&
-        age <= QUESTION_MAX_AGE_MS &&
-        message.subtype === undefined &&
-        !message.reply_count &&
-        !(Array.isArray(message.reactions) && message.reactions.length > 0) &&
-        typeof message.text === "string" &&
-        asks(message.text) &&
-        !struckOut(message.blocks) &&
-        !people.some(
-          (other) => other.user !== user && other.at > at && other.at - at <= ANSWER_WINDOW_MS,
-        )
+        pickable(said) &&
+        now.getTime() - said.at >= QUESTION_MIN_AGE_MS &&
+        // Every message near it would be among those read.
+        said.at - ANSWER_WINDOW_MS >= readFrom.getTime() &&
+        !near.some((other) => maybeSettled(other) || (other.at < said.at && pickable(other)))
       );
     })
     .sort((a, b) => a.at - b.at)
@@ -94,14 +105,13 @@ function struckOut(part: unknown): boolean {
   return style?.strike === true || (Array.isArray(elements) && struckOut(elements));
 }
 
-/** Whether a message asks the channel something, outside code, quotes and links. */
-function asks(text: string): boolean {
-  if (/<@|<!subteam/.test(text)) return false;
+/** Whether a message asks something, outside code, quotes and links. */
+function asks(text: string, minChars = QUESTION_MIN_CHARS): boolean {
   const said = text
     .replace(/```[\s\S]*?```|`[^`]*`/g, " ")
     .replace(/^&gt;.*$/gm, " ")
     .replace(/<[^>]*>/g, " ")
     .trim();
   const length = said.length + (said.match(CJK)?.length ?? 0);
-  return length >= QUESTION_MIN_CHARS && QUESTION_MARK.test(said);
+  return length >= minChars && QUESTION_MARK.test(said);
 }

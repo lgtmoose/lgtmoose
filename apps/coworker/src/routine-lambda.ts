@@ -164,13 +164,16 @@ export function createRoutineHandler(deps: RoutineDeps) {
           },
           channelGone,
           history: async (channel, since) => {
-            const read = await slack<{ messages?: ChannelMessage[] }>("conversations.history", {
-              channel,
-              oldest: String(since.getTime() / 1000),
-              latest: String(deps.now().getTime() / 1000),
-              limit: 200,
-            });
-            return read.messages ?? [];
+            const read = await slack<{ messages?: ChannelMessage[]; has_more?: unknown }>(
+              "conversations.history",
+              {
+                channel,
+                oldest: String(since.getTime() / 1000),
+                latest: String(deps.now().getTime() / 1000),
+                limit: 200,
+              },
+            );
+            return { messages: read.messages ?? [], cut: read.has_more === true };
           },
           // As a question is checked: no guest, and only a person on the list (NIC-2253). The
           // channel isn't shared, so nobody here is from another workspace.
