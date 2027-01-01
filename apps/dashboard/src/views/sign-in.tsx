@@ -113,7 +113,7 @@ export function SignIn({
               {message}
             </p>
           )}
-          {/* A fixed, same-origin link: the API's login route sends the browser on to GitHub. */}
+          {/* This dashboard's own login route, with the page to return to (`signInHref`): it sends the browser on to GitHub. */}
           <a className="btn btn--primary sign-in__button" href={nextHref ?? "/api/auth/login"}>
             <GitHubMark />
             Sign in with GitHub

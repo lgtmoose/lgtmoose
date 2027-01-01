@@ -19,6 +19,7 @@ import {
   parseDeployConfig,
   verifyRunsEnv,
 } from "@lgtmoose/config";
+import { DASHBOARD_PAGES } from "@lgtmoose/control/dashboard-pages";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import {
@@ -637,17 +638,15 @@ describe("DashboardStack", () => {
       expect(apiRolePolicies()).not.toContain("sts:AssumeRole");
       expect(apiRolePolicies()).not.toContain("kms:Encrypt");
       for (const tpl of [template, customTemplate]) {
-        for (const route of [
-          '"/welcome": true',
-          '"/findings": true',
-          '"/settings": true',
-          '"/signed-out": true',
-        ]) {
-          tpl.hasResourceProperties("AWS::CloudFront::Function", {
-            FunctionConfig: { Runtime: "cloudfront-js-2.0" },
-            FunctionCode: Match.stringLikeRegexp(route),
-          });
-        }
+        tpl.hasResourceProperties("AWS::CloudFront::Function", {
+          FunctionConfig: { Runtime: "cloudfront-js-2.0" },
+        });
+        // The same pages that sign-in may return to (NIC-2716) and docker compose serves.
+        const [rewrite] = Object.values(tpl.findResources("AWS::CloudFront::Function"));
+        const code = String(rewrite?.Properties.FunctionCode);
+        expect([...code.matchAll(/"(\/[a-z-]+)": true/g)].map(([, page]) => page)).toEqual([
+          ...DASHBOARD_PAGES,
+        ]);
       }
       customTemplate.hasResourceProperties("AWS::CloudFront::Distribution", {
         DistributionConfig: Match.objectLike({

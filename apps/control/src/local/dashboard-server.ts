@@ -8,6 +8,7 @@ import {
   type DashboardRequest,
   type DashboardResponse,
 } from "../dashboard-http.js";
+import { dashboardPage } from "../dashboard-pages.js";
 
 /**
  * The dashboard under docker compose (NIC-1056): one Node HTTP server for the static page and
@@ -183,26 +184,10 @@ export function toDashboardRequest(
 /** What the API takes: no PATCH (CONTRIBUTING.md). */
 const API_METHODS: readonly string[] = ["GET", "POST", "PUT", "DELETE"];
 
-const DASHBOARD_SPA_ROUTES: ReadonlySet<string> = new Set([
-  "/welcome",
-  "/repos",
-  "/findings",
-  "/runs",
-  "/learnings",
-  "/bootstrap",
-  "/usage",
-  "/acceptance",
-  "/contributors",
-  "/settings",
-  "/signed-out",
-]);
-
 function resolveSiteFile(site: Site, pathname: string) {
   const exact = site.get(pathname);
   if (exact !== undefined) return exact;
-  const normalized =
-    pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
-  return DASHBOARD_SPA_ROUTES.has(normalized) ? site.get("/") : undefined;
+  return dashboardPage(pathname) === undefined ? undefined : site.get("/");
 }
 
 export function createDashboardServer(options: DashboardServerOptions): Server {
