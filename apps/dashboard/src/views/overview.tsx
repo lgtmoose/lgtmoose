@@ -337,10 +337,10 @@ function reviewState(run: Run): { says: string; label: string; href: string } {
 }
 
 /**
- * Whether a decision still holds the pull request once none of its findings is open: answering them
- * starts no review. In shadow mode nothing was posted, so nothing is held.
+ * Whether the last decision holds approval for findings. In shadow mode nothing was posted, so
+ * nothing is held.
  */
-function needsNewReview({ decision, blocking = 0, shouldFix = 0, shadow }: Run): boolean {
+function heldForFindings({ decision, blocking = 0, shouldFix = 0, shadow }: Run): boolean {
   if (shadow === true || decision === "approve") return false;
   return decision === "request_changes" || blocking > 0 || shouldFix > 0;
 }
@@ -353,8 +353,8 @@ interface PullTodos {
 
 /**
  * The pull requests that need someone, as the gate decides: with blocking findings, changes
- * requested, or a review that failed or waits. Blocking ones first, then newest, and those only
- * waiting for a new review last.
+ * requested, or a review that failed or waits. Blocking ones first, then newest, and those
+ * held with no finding open last.
  */
 function pullTodos(
   findings: readonly Finding[] | undefined,
@@ -418,17 +418,18 @@ function pullTodos(
       continue;
     }
     const active = unfinished?.status === "queued" || unfinished?.status === "running";
-    const answered =
-      allFindings && counted.length === 0 && last !== undefined && needsNewReview(last)
+    const held =
+      allFindings && counted.length === 0 && last !== undefined && heldForFindings(last)
         ? {
-            says: "its findings are answered, but it needs a new review to clear its last decision",
-            label: "See what to do",
+            // Declined or closed since, outdated, or never listed: its page tells them apart.
+            says: "its last review still holds approval, though no finding open now does",
+            label: "See why",
             href: routePath({ page: "findings", repo, pr: number }),
           }
         : undefined;
     // Contributors tells an owner which of theirs wait on credentials: one line counts those.
     const elsewhere = unfinished?.turnedAway === "credentials_required" && owned(repo);
-    const next = active || elsewhere ? undefined : (state ?? answered);
+    const next = active || elsewhere ? undefined : (state ?? held);
     if (next !== undefined) {
       const { says, label, href } = next;
       const what = (
@@ -437,7 +438,7 @@ function pullTodos(
           {`: ${says}.`}
         </>
       );
-      // Answered ones come last: one merged since stays here, and mustn't push others out.
+      // Those with no finding open come last: one merged since stays here, and mustn't push others out.
       const weight = state === undefined ? -1 : 0;
       found.push({ pull, weight, todo: { ...todo, what, action: { label, href, about } } });
     } else if (counted.length > 0) shouldFix += 1;
