@@ -349,6 +349,30 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
       rulepacks: ["generic", "security", "typescript"],
     });
 
+    // From a page that loaded the list before that: nothing is saved, and it gets the stored one.
+    const savePacks = (rulepacks: string[], was: string[]) =>
+      call(ownerCookies, "POST", "/api/org/settings/rule-packs", { rulepacks, was });
+    const stale = await savePacks(["react"], ["generic", "security"]);
+    expect(stale.status).toBe(409);
+    expect(JSON.parse(stale.body)).toEqual({
+      error: "The rule packs were changed since this page loaded.",
+      rulepacks: ["generic", "security", "typescript"],
+    });
+    const packs = async () =>
+      (
+        JSON.parse((await call(ownerCookies, "GET", "/api/org/settings")).body) as {
+          selectedRulePacks: string[];
+        }
+      ).selectedRulePacks;
+    expect(await packs()).toEqual(["generic", "security", "typescript"]);
+    // The stored list, in any order. Of two saves from it at once, one is told.
+    const loaded = ["typescript", "security", "generic"];
+    const both = await Promise.all([
+      savePacks(["react"], loaded),
+      savePacks(["typescript", "react"], loaded),
+    ]);
+    expect(both.map(({ status }) => status).sort((a, b) => a - b)).toEqual([200, 409]);
+
     // Save Linear API key -> rejects malformed key with 400; stores masked keyLast4 on valid key, never echoes secret.
     expect(
       (
