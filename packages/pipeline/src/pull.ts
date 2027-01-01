@@ -90,6 +90,11 @@ export interface PullRequest {
   /** Whether the author is a bot (an App's account or a `[bot]` login) or a person. */
   authorType?: "bot" | "human";
   /**
+   * The author's account type as GitHub gave it, such as `User`. Left out when it gave none, where
+   * `authorType` guesses from the login (NIC-1987).
+   */
+  authorAccountType?: string;
+  /**
    * Whether the PR's head is in another repository than its base (a fork; a deleted head
    * repository counts), when GitHub named the base repository.
    */

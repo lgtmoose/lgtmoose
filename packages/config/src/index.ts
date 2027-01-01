@@ -275,6 +275,7 @@ export {
   VERIFY_IMAGE_NAME,
   VERIFY_IMAGE_REGISTRY,
   VERIFY_IMAGES_ENV,
+  VERIFY_AFTER_REVIEW_ENV,
   VERIFY_APP_NAME,
   VERIFY_APP_RESERVED_NAMES,
   VERIFY_APPS_LIMITS,
@@ -291,6 +292,7 @@ export {
   verifyApps,
   verifyRunSetup,
   verifySetupHosts,
+  verifyRunsAfterReview,
   verifyRunsAllowBranch,
   verifyRunsAllowRepo,
   verifyRunsDeploySchema,
@@ -305,6 +307,7 @@ export {
   type VerifySingleAppBlock,
   type VerifyRunsDeployConfig,
   type VerifyRunsPolicy,
+  type VerifyTrigger,
 } from "./verify-runs.js";
 export {
   BOOTSTRAP_REQUEST_PREFIX,

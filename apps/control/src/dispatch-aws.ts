@@ -1,5 +1,5 @@
 import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
-import { fifoId, reviewJobGroupId } from "@lgtmoose/core";
+import { fifoId } from "@lgtmoose/core";
 import { StartExecutionCommand, StopExecutionCommand, type SFNClient } from "@aws-sdk/client-sfn";
 import {
   DEFAULT_TENANT_ID,
@@ -30,6 +30,7 @@ import type {
 } from "./dispatch.js";
 import type { ChecksWait, ChecksWaitStore } from "./ports.js";
 import { needsTrustedResolver } from "./thread-policy.js";
+import { conversationGroupId } from "./verify-after-review-job.js";
 
 /** `arn:…:states:region:account:stateMachine:Name` → `…:execution:Name:<name>`. */
 export function executionArnOf(stateMachineArn: string, name: string): string {
@@ -94,7 +95,7 @@ export function sqsDeadLetter(
 /**
  * Forwards comment jobs to the conversation queue (FIFO): in the PR's message group, so a PR's
  * comments are handled in order, and deduplicated on the delivery ID. A check's re-run names no
- * PR: its group is its commit.
+ * PR: its group is its commit. A clean review's verify job has its own (NIC-1987).
  */
 export function sqsConversationQueue(
   client: Pick<SQSClient, "send">,
@@ -106,7 +107,7 @@ export function sqsConversationQueue(
         new SendMessageCommand({
           QueueUrl: queueUrl,
           MessageBody: JSON.stringify(job),
-          MessageGroupId: fifoId(job.kind === "check_rerun" ? job.sha : reviewJobGroupId(job)),
+          MessageGroupId: fifoId(conversationGroupId(job)),
           MessageDeduplicationId: fifoId(job.deliveryId),
         }),
       );

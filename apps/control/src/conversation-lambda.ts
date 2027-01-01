@@ -9,6 +9,7 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { SQSClient } from "@aws-sdk/client-sqs";
 import {
+  VERIFY_AFTER_REVIEW_ENV,
   VERIFY_IMAGES_ENV,
   VERIFY_RUNS_ENV,
   readVerifyRunsEnv,
@@ -45,6 +46,8 @@ import { readConversationEnv } from "./env.js";
 import { log, logTenantGateDrop } from "./log.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
 import { RUNTIME_READS, readRuntimeFile, runtimeWithStandIns } from "./runtime-settings.js";
+import { handleVerifyAfterReview } from "./verify-after-review.js";
+import type { VerifyAfterReviewJob } from "./verify-after-review-job.js";
 
 /**
  * Starts a verify run's workflow (NIC-1357), when the Workflow stack set its state machine (only
@@ -186,7 +189,11 @@ function conversationDeps(): Promise<ConversationParts> {
     const queue = sqsJobQueue(new SQSClient({}), env.jobQueueUrl);
     const verifyRunStarter = startVerifyRun();
     const verifyPolicy = verifyRunsProp(
-      readVerifyRunsEnv(process.env[VERIFY_RUNS_ENV], process.env[VERIFY_IMAGES_ENV]),
+      readVerifyRunsEnv(
+        process.env[VERIFY_RUNS_ENV],
+        process.env[VERIFY_IMAGES_ENV],
+        process.env[VERIFY_AFTER_REVIEW_ENV],
+      ),
     );
     const github = async (installationId: number) => {
       const token = installationTokenProvider({
@@ -334,7 +341,7 @@ export async function conversationBatch(
       failures.push({ itemIdentifier: record.messageId });
       continue;
     }
-    let job: DispatchJob | CheckRerunJob;
+    let job: DispatchJob | CheckRerunJob | VerifyAfterReviewJob;
     try {
       const parsed = parseQueuedJob(record.body);
       if (parsed.kind === "commit_status" || isInstallationLifecycleJob(parsed)) {
@@ -373,10 +380,11 @@ export async function conversationBatch(
       } else {
         deps = depsOrGate;
       }
-      const result =
-        job.kind === "check_rerun"
-          ? await handleCheckRerun(deps, job)
-          : await handleConversation(deps, job);
+      let result;
+      if (job.kind === "check_rerun") result = await handleCheckRerun(deps, job);
+      else if (job.kind === "verify_after_review") {
+        result = await handleVerifyAfterReview(deps, job);
+      } else result = await handleConversation(deps, job);
       deps.log("conversation", {
         messageId: record.messageId,
         deliveryId: job.deliveryId,

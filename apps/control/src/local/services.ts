@@ -1,6 +1,7 @@
 import type { QueuedMessage } from "@lgtmoose/db";
 import type { CheckRerunJob, ReviewJob } from "@lgtmoose/core";
 import type { DispatchJob, QueueRecord } from "../dispatch.js";
+import { conversationGroupId, type VerifyAfterReviewJob } from "../verify-after-review-job.js";
 
 /**
  * The docker compose runner's work besides reviews (NIC-843): what Lambdas and schedules do on
@@ -31,18 +32,13 @@ export const CONVERSATION_RETRY_MS = 30_000;
  */
 export const CONVERSATION_MAX_RECEIVES = 240;
 
-/** The PR's message group, as the gateway and `reviewJobGroupId` name it. */
-function groupOf(job: Pick<ReviewJob, "repo" | "prNumber">): string {
-  return `${job.repo}#${job.prNumber}`;
-}
-
 /** A job queue's `send`, as the dispatcher, the conversation handler and the reconciler call it. */
 export function queueSender(queue: Pick<ServiceQueue, "send">) {
   return {
     /** The dispatcher's and conversation handler's `{ send(job) }`. */
-    async send(job: DispatchJob | ReviewJob | CheckRerunJob): Promise<void> {
+    async send(job: DispatchJob | ReviewJob | CheckRerunJob | VerifyAfterReviewJob): Promise<void> {
       await queue.send({
-        groupId: job.kind === "check_rerun" ? job.sha : groupOf(job),
+        groupId: conversationGroupId(job),
         dedupeId: job.deliveryId,
         body: JSON.stringify(job),
       });

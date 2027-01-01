@@ -394,6 +394,7 @@ export async function prepareVerifyRun(
       () => deps.github(job.installationId),
       { owner, repo, number: row.prNumber },
       row.headSha,
+      (message, fields) => deps.log(message, { verifyRunId: row.id, ...fields }),
     );
     if (refusal !== undefined) {
       // An earlier attempt may have left both, and no finish runs for a run that never starts.
@@ -411,7 +412,10 @@ export async function prepareVerifyRun(
   const blocked = async (reason: string): Promise<VerifyRunPrepared> => {
     const settled = await deps.verifyRuns.settle(row.id, "blocked", reason);
     deps.log("verify run blocked before it started", { verifyRunId: row.id, reason });
-    if (settled) await postVerifyRunComment(deps, row, { status: "blocked", reason });
+    // Nobody asked for an automatic run (NIC-1987), so one that never ran says nothing.
+    if (settled && !isAutomaticRun(row)) {
+      await postVerifyRunComment(deps, row, { status: "blocked", reason });
+    }
     return { run: false };
   };
   const scenarios = storedScenarios(

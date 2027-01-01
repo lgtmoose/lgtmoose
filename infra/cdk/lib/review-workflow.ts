@@ -269,6 +269,11 @@ export interface ReviewWorkflowProps {
    * credential allows fewer (its `limit`).
    */
   maxConcurrency: number;
+  /**
+   * The job queue, where the post step asks for a verify run after a clean review (NIC-1987). Only
+   * with `verify.allowAfterReview`; the verify workflow lets the control task role send to it.
+   */
+  verifyAfterReviewQueueUrl?: string;
   /** How long the broker's audit log is kept. */
   auditRetention: RetentionDays;
   /** Multi-tenant Cloud mode: scopes presigner and broker IAM by tenant_id tag and prefix. */
@@ -739,6 +744,9 @@ export class ReviewWorkflow extends Construct {
           value: JsonPath.format("{}", JsonPath.stringAt("$$.State.RetryCount")),
         },
         { name: "LGTMOOSE_POST_ATTEMPTS", value: String(POST_RETRIES + 1) },
+        ...(props.verifyAfterReviewQueueUrl === undefined
+          ? []
+          : [{ name: "JOB_QUEUE_URL", value: props.verifyAfterReviewQueueUrl }]),
       ],
       // Not `.sync`: stopping the execution (a newer push, the PR closed) would stop the task
       // halfway through posting. With a task token it finishes, and its review, for an older
