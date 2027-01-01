@@ -23,7 +23,7 @@ The menu on the left groups the pages:
 - **Insights:** Usage and Acceptance.
 - **Organization:** Contributors, and Settings for org owners.
 
-The button beside the logo collapses the menu to icons, and this browser remembers it. On a narrow screen the menu opens from the button in the top bar. If you're in several organizations, switch between them at the top of the menu. Your account, at the bottom, has the theme (the system's, light or dark) and **Sign out**.
+The button beside the logo collapses the menu to icons, and this browser remembers it. On a narrow screen the menu opens from the button in the top bar. If you're in several organizations, switch between them at the top of the menu. The page stays, with its filters except the repository and pull request. Your account, at the bottom, has the theme (the system's, light or dark) and **Sign out**.
 
 Above a page's title is where it is, with links to the pages above it. A repository's or a pull request's findings and runs are tabs of one another, as are Learnings and Learn from history. While a page loads, its outline shows. If it can't load, it says why, and **Try again** loads it again.
 
@@ -44,9 +44,9 @@ Above a page's title is where it is, with links to the pages above it. A reposit
 
 Findings, runs and repositories can be filtered to one repository.
 
-**Runs** is a table you can sort by the headings with arrows, the latest first, and filter by outcome and kind. The page says how many match, and **Clear filters** takes every filter off at once. The address holds the filters and the sorting, so a link to the page shows the same list to anyone who can see those repositories. A pull request's own runs have the same filters, without the sorting. Point at a date in the table for the exact time.
+**Findings** and **Runs** are tables you can sort by the headings with arrows. Blocking findings and the latest runs come first. Findings can be filtered by severity and state, and searched by title and path; runs can be filtered by outcome and kind. The page says how many match, and **Clear filters** takes every filter off at once. The address holds the filters, the search and the sorting, so a link to the page shows the same list to anyone who can see those repositories. A pull request's own pages have the same filters, without the sorting. Point at a date for the exact time.
 
-The list has a limit: the latest 100 runs, or 50 for one pull request. Sorting and filters cover only what was loaded, and a list at its limit says so above it. Choosing a repository loads that repository's own 100.
+A list has a limit: the 500 most severe open findings or the latest 100 runs, and 200 findings or 50 runs for one pull request. Sorting, filters and search cover only what was loaded, and a list at its limit says so above it. Choosing a repository loads that repository's own 500 or 100. An answer you give to a finding changes the filters and the count the next time the page loads.
 
 Findings' and learnings' text is shown as plain text, never rendered as HTML or Markdown.
 

@@ -182,6 +182,8 @@ export interface Finding extends AgentFinding {
   canAnswer?: boolean;
   /** Whether it can take Fixed: on a line of a file, either side, which a recheck can check. */
   recheckable?: boolean;
+  /** When it was raised. */
+  createdAt?: string;
 }
 
 export interface Run {

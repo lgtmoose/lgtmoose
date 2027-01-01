@@ -1,14 +1,14 @@
 /**
- * The list on the Findings and Runs pages: filters and sorting, both kept in the address,
+ * The list on the Findings and Runs pages: filters, search and sorting, all kept in the address,
  * over the rows the API sent. The address is the only store, so a link shows someone else the same
  * list, and Back or a reload brings it back.
  */
-import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { api } from "../api.js";
 import { ago, when } from "../format.js";
 import { usePage } from "../page.js";
 import type { RepoSummary } from "../types.js";
-import { Button, EmptyState, Select } from "../ui/kit.js";
+import { Button, EmptyState, Select, TextField } from "../ui/kit.js";
 
 type SortValue = string | number | undefined;
 
@@ -43,6 +43,7 @@ interface ListProps<Row extends { id: string; repo: string }> {
   kept: string;
   repo: string | undefined;
   filters: readonly Filter<Row>[];
+  search?: { label: string; text: (row: Row) => string };
   columns: readonly Column<Row>[];
   /** The sort without one in the address; "-" before a column's key for descending. */
   defaultSort: string;
@@ -127,6 +128,9 @@ function addressWith(changes: Readonly<Record<string, string | undefined>>): str
   return `${window.location.pathname}${query === "" ? "" : `?${query}`}`;
 }
 
+/** How long typing pauses before the search goes in the address: browsers limit those changes. */
+const SEARCH_PAUSE_MS = 300;
+
 export function List<Row extends { id: string; repo: string }>({
   noun,
   rows,
@@ -134,6 +138,7 @@ export function List<Row extends { id: string; repo: string }>({
   kept,
   repo: givenRepo,
   filters,
+  search,
   columns,
   defaultSort,
   card,
@@ -146,6 +151,9 @@ export function List<Row extends { id: string; repo: string }>({
     () => new Map(new URLSearchParams(window.location.search).entries()),
   );
   const bar = useRef<HTMLDivElement>(null);
+  const typing = useRef<number>(undefined);
+  // Before the field goes: its last blur mustn't write this search to the next page's address.
+  useLayoutEffect(() => () => window.clearTimeout(typing.current), []);
 
   const repo = givenRepo?.toLowerCase();
   const pickRepo = card === undefined;
@@ -155,6 +163,12 @@ export function List<Row extends { id: string; repo: string }>({
     setQuery((before) => new Map(before).set(key, value ?? ""));
     replace(addressWith({ [key]: value }));
   };
+  const searched = search === undefined ? "" : (query.get("q") ?? "");
+  const saveSearch = (value: string) => {
+    window.clearTimeout(typing.current);
+    typing.current = undefined;
+    replace(addressWith({ q: value.trim() }));
+  };
 
   // A value the address has that isn't a choice filters nothing.
   const active = filters.flatMap((filter) => {
@@ -163,10 +177,14 @@ export function List<Row extends { id: string; repo: string }>({
       ? [{ filter, value }]
       : [];
   });
-  const shown = rows.filter((row) =>
-    active.every(({ filter, value }) => filter.matches(row, value)),
-  );
-  const filtered = active.length > 0;
+  const words = searched.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (row: Row) => {
+    if (!active.every(({ filter, value }) => filter.matches(row, value))) return false;
+    const text = search?.text(row).toLowerCase() ?? "";
+    return words.every((word) => text.includes(word));
+  };
+  const shown = rows.filter(matches);
+  const filtered = active.length > 0 || words.length > 0;
 
   const sortOf = (value: string) => {
     const key = value.replace(/^-/, "");
@@ -181,7 +199,10 @@ export function List<Row extends { id: string; repo: string }>({
   }
 
   const clear = () => {
-    const none = Object.fromEntries(filters.map(({ key }) => [key, ""]));
+    const none = Object.fromEntries(
+      [...filters.map(({ key }) => key), "q"].map((key) => [key, ""]),
+    );
+    window.clearTimeout(typing.current);
     if (pickRepo && repo !== undefined) {
       navigate(addressWith({ ...none, repo: undefined, pr: undefined }));
       return;
@@ -271,6 +292,23 @@ export function List<Row extends { id: string; repo: string }>({
           aria-label={`Filter ${noun}s`}
           tabIndex={-1}
         >
+          {search === undefined ? undefined : (
+            <TextField
+              type="search"
+              className={searched === "" ? "" : "filters__on"}
+              aria-label={search.label}
+              placeholder={search.label}
+              value={searched}
+              onChange={({ target: { value } }) => {
+                setQuery((before) => new Map(before).set("q", value));
+                window.clearTimeout(typing.current);
+                typing.current = window.setTimeout(() => saveSearch(value), SEARCH_PAUSE_MS);
+              }}
+              onBlur={() => {
+                if (typing.current !== undefined) saveSearch(searched);
+              }}
+            />
+          )}
           {pickRepo ? (
             <div className={repo === undefined ? undefined : "filters__on"}>
               <Select

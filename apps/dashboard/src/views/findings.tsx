@@ -6,10 +6,11 @@ import {
   isOwnFinding,
   type RunDecision,
 } from "@lgtmoose/core/agent-markdown";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { SignedOut, api, errorText, post } from "../api.js";
-import { PrLink, RouteLink, Table } from "../components.js";
+import { PrLink, RouteLink } from "../components.js";
 import {
   answerRefusal,
   answerState,
@@ -17,10 +18,12 @@ import {
   declineReasonProblem,
   findingsQuery,
   routeTitle,
+  severityLabel,
 } from "../format.js";
 import { usePage } from "../page.js";
 import type { Finding } from "../types.js";
-import { Button, Card, EmptyState, PageHeader } from "../ui/kit.js";
+import { Button, Card, PageHeader } from "../ui/kit.js";
+import { Ago, List, type Column, type Filter } from "./list.js";
 import { SeverityBadge } from "./review-badges.js";
 
 export interface FindingsReply {
@@ -62,11 +65,23 @@ export function AnswerControls({
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<Answer["outcome"]>();
   const reasonField = useRef<HTMLTextAreaElement>(null);
+  // The button that sent the answer loses the keyboard while it's held, and goes once it's taken:
+  // it gets the keyboard back after a refusal, else what was answered does.
+  const sender = useRef<Element>(null);
+  const said = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    if (sender.current === null || (busy && done === undefined)) return;
+    const next = done === undefined ? sender.current : said.current;
+    sender.current = null;
+    if (document.activeElement === document.body || document.activeElement === null) {
+      (next as HTMLElement | null)?.focus({ preventScroll: true });
+    }
+  }, [busy, done]);
 
   if (done !== undefined) {
     return (
       <div className="answer">
-        <p className="muted">
+        <p ref={said} tabIndex={-1} className="muted">
           {done === "fixed"
             ? "Fixed: waiting for recheck. The next review checks it again."
             : "Declined: it no longer counts."}
@@ -76,6 +91,7 @@ export function AnswerControls({
   }
 
   const send = async (payload: Answer): Promise<void> => {
+    sender.current = document.activeElement;
     setBusy(true);
     try {
       const { status: code, body } = await post(
@@ -230,6 +246,22 @@ function where(finding: Finding): string {
   return `${finding.path}${line}${finding.status === "outdated" ? " (changed since)" : ""}`;
 }
 
+/** `where`, breaking only after a slash where there's no room. */
+function Where({ finding }: { finding: Finding }): ReactNode {
+  return (
+    <code className="finding-where">
+      {where(finding)
+        .split(/(?<=\/)/)
+        .map((part, index) => (
+          <Fragment key={index}>
+            {index === 0 ? undefined : <wbr />}
+            {part}
+          </Fragment>
+        ))}
+    </code>
+  );
+}
+
 /** Who raised it: LGTMoose, or the reviewer's login. */
 function raisedBy(finding: Finding): string {
   return isOwnFinding(finding) ? "LGTMoose" : (finding.sourceLogin ?? finding.source);
@@ -252,6 +284,37 @@ function FindingState({ finding, org }: { finding: Finding; org: string | undefi
     </div>
   );
 }
+
+const SEVERITIES = ["nit", "should_fix", "blocking"] as const;
+
+const FILTERS: readonly Filter<Finding>[] = [
+  {
+    key: "severity",
+    label: "Severity",
+    all: "All severities",
+    options: [...SEVERITIES].reverse().map((value) => ({ value, label: severityLabel(value) })),
+    matches: (finding, value) => finding.severity === value,
+  },
+  {
+    key: "state",
+    label: "State",
+    all: "All states",
+    options: [
+      { value: "unanswered", label: "Not marked fixed" },
+      { value: "fixed", label: "Marked fixed" },
+      { value: "changed", label: "Line changed since" },
+    ],
+    matches: (finding, value) =>
+      value === "changed"
+        ? finding.status === "outdated"
+        : (finding.fixClaimedAt !== undefined) === (value === "fixed"),
+  },
+];
+
+const SEARCH = {
+  label: "Search titles and paths",
+  text: (finding: Finding) => `${finding.title} ${finding.path ?? ""}`,
+};
 
 /** Open findings: everywhere, in one repository, or on one pull request, which can answer them. */
 export function Findings({
@@ -300,63 +363,86 @@ export function Findings({
     ) : (
       <FindingState finding={finding} org={ackOrg(finding.repo)} />
     );
-  let list: ReactNode;
-  if (findings.length === 0) list = <EmptyState title="No open findings." />;
-  else if (onePr) {
-    list = (
-      <div className="finding-cards">
-        {findings.map((finding) => (
-          <Card key={finding.id}>
-            <header className="finding-card__header">
-              <SeverityBadge severity={finding.severity} />
-              <code className="finding-card__where">{where(finding)}</code>
-              <span className="finding-card__by muted">
-                <PrLink repo={finding.repo} number={finding.number} />
-                {` · Raised by ${raisedBy(finding)}`}
-              </span>
-            </header>
-            <h2 className="finding-card__title">{finding.title}</h2>
-            <span className="muted">{finding.ruleCategory}</span>
-            <pre className="body">{finding.body}</pre>
-            <div className="finding-card__answer">
-              {state(finding)}
-              {finding.canAnswer === true ? (
-                <AnswerControls finding={finding} onAnswered={answer(finding)} />
-              ) : undefined}
-            </div>
-          </Card>
-        ))}
+  const card = (finding: Finding): ReactNode => (
+    <Card>
+      <header className="finding-card__header">
+        <SeverityBadge severity={finding.severity} />
+        <code className="finding-card__where">{where(finding)}</code>
+        <span className="finding-card__by muted">
+          <PrLink repo={finding.repo} number={finding.number} />
+          {` · Raised by ${raisedBy(finding)}`}
+        </span>
+      </header>
+      <h2 className="finding-card__title">{finding.title}</h2>
+      <span className="muted">{finding.ruleCategory}</span>
+      <pre className="body">{finding.body}</pre>
+      <div className="finding-card__answer">
+        {state(finding)}
+        {finding.canAnswer === true ? (
+          <AnswerControls finding={finding} onAnswered={answer(finding)} />
+        ) : undefined}
       </div>
-    );
-  } else {
-    list = (
-      <Table
-        headings={["Severity", "Pull request", "Where", "Finding", "Raised by", ""]}
-        rows={findings.map((finding) => [
-          <SeverityBadge severity={finding.severity} />,
-          // The PR view lists only LGTMoose's own, so only those link to it.
-          isOwnFinding(finding) ? (
-            <span className="pr-cell">
-              <PrLink repo={finding.repo} number={finding.number} />
-              <RouteLink route={{ page: "findings", repo: finding.repo, pr: finding.number }}>
-                Just this PR
-              </RouteLink>
-            </span>
-          ) : (
-            <PrLink repo={finding.repo} number={finding.number} />
-          ),
-          <code className="finding-where">{where(finding)}</code>,
-          <div className="finding-cell">
-            <strong>{finding.title}</strong>
-            <span className="muted">{` (${finding.ruleCategory})`}</span>
+    </Card>
+  );
+  const columns: Column<Finding>[] = [
+    {
+      key: "severity",
+      heading: "Severity",
+      sortBy: (finding) => SEVERITIES.indexOf(finding.severity),
+      descending: true,
+      cell: (finding) => <SeverityBadge severity={finding.severity} />,
+    },
+    {
+      key: "finding",
+      heading: "Finding",
+      sortBy: (finding) => finding.title,
+      cell: (finding) => (
+        <div className="finding-cell">
+          <strong className="finding-cell__title">{finding.title}</strong>
+          <span className="muted">{finding.ruleCategory}</span>
+          {state(finding)}
+          <details>
+            <summary>Details</summary>
             <pre className="body">{finding.body}</pre>
-          </div>,
-          raisedBy(finding),
-          state(finding),
-        ])}
-      />
-    );
-  }
+          </details>
+        </div>
+      ),
+    },
+    {
+      key: "where",
+      heading: "Where",
+      sortBy: (finding) => finding.path && where(finding),
+      cell: (finding) => <Where finding={finding} />,
+    },
+    {
+      key: "pr",
+      heading: "Pull request",
+      sortBy: (finding) => `${finding.repo}#${finding.number}`,
+      cell: (finding) => (
+        <span className="pr-cell">
+          <PrLink repo={finding.repo} number={finding.number} />
+          {/* The PR view lists only LGTMoose's own, so only those link to it. */}
+          {isOwnFinding(finding) ? (
+            <RouteLink route={{ page: "findings", repo: finding.repo, pr: finding.number }}>
+              Just this PR
+            </RouteLink>
+          ) : undefined}
+        </span>
+      ),
+    },
+    {
+      key: "raised",
+      heading: "Raised",
+      sortBy: (finding) => finding.createdAt,
+      descending: true,
+      cell: (finding) => (
+        <div className="raised-cell">
+          <Ago iso={finding.createdAt} />
+          <span className="muted">{raisedBy(finding)}</span>
+        </div>
+      ),
+    },
+  ];
   return (
     <>
       <PageHeader title={routeTitle({ page: "findings", repo, pr }) ?? ""} />
@@ -389,7 +475,19 @@ export function Findings({
           repository.
         </p>
       ) : undefined}
-      {list}
+      <List
+        noun="open finding"
+        rows={findings}
+        limit={onePr ? DASHBOARD_LIST_LIMITS.prFindings : DASHBOARD_LIST_LIMITS.findings}
+        kept="most severe"
+        repo={repo}
+        filters={FILTERS}
+        search={SEARCH}
+        columns={columns}
+        defaultSort="-severity"
+        card={onePr ? card : undefined}
+        empty="No open findings."
+      />
     </>
   );
 }
