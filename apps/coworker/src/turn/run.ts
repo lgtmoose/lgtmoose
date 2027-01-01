@@ -287,6 +287,20 @@ export const unpostedNotice = (channelId: string, held = false): string => {
   const lost = `I couldn't finish my answer in <#${channelId}>: I can't post there any more.`;
   return held ? `_${lost}_\n\n${HELD_NOTICE}` : `_${lost} Ask me again here._`;
 };
+/**
+ * Sent by DM when no try of a turn finished and its channel takes no notice (NIC-2703). Like
+ * `CRASHED_NOTICE`, it may follow an answer, and where writes are on, a try may have held a change.
+ */
+export const unansweredNotice = (job: RunJob, mayHaveWritten: boolean): string => {
+  if (job.kind === "routine") {
+    return `_A routine's run in <#${job.channelId}> failed, and I can't reply there to say so._`;
+  }
+  const lost = `Something went wrong with your question in <#${job.channelId}>, and I can't reply there.`;
+  const look = mayHaveWritten
+    ? " Look at my other messages here first: something may already be done, or be waiting for your yes or no."
+    : "";
+  return `_${lost}${look} If you have no complete answer from me, ask me here._`;
+};
 /** Posted after a reply when a later part failed (NIC-2146). Slack may still have taken that part. */
 export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't post all of it._";
 /** Posted once Slack is back, when `REST_LOST_NOTICE` couldn't be: maybe under later messages (NIC-2626). */
@@ -322,7 +336,7 @@ export class LeaseGivenUp extends Error {
   override readonly name = "LeaseGivenUp";
 }
 export const PAUSED_NOTICE =
-  "_I'm paused right now, so I can't answer. An admin can turn me back on._";
+  "_I'm paused right now, so I can't answer. An admin can turn me back on with `/coworker resume`._";
 export const OVER_BUDGET_NOTICE =
   "_I've reached this month's spending limit (the month is in UTC), so I can't answer now. An admin can raise the limit._";
 

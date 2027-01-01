@@ -144,6 +144,20 @@ describe("DashboardStack", () => {
     expect(distribution.match(/ResponseHeadersPolicyId/g)).toHaveLength(2);
   });
 
+  it("has browsers check for new files, without replacing the API's no-store or the edge's cache", () => {
+    template.hasResourceProperties("AWS::CloudFront::ResponseHeadersPolicy", {
+      ResponseHeadersPolicyConfig: Match.objectLike({
+        CustomHeadersConfig: {
+          Items: [{ Header: "cache-control", Value: "no-cache", Override: false }],
+        },
+      }),
+    });
+    // Set on the bucket's files, it would make CloudFront ask the bucket for each request too.
+    for (const deployment of Object.values(template.findResources("Custom::CDKBucketDeployment"))) {
+      expect(deployment.Properties?.SystemMetadata ?? {}).not.toHaveProperty("cache-control");
+    }
+  });
+
   it("deploys the fonts first, as font/woff2, and the rest of the site without pruning them", () => {
     const deployments = template.findResources("Custom::CDKBucketDeployment");
     const byId = (id: string) =>
