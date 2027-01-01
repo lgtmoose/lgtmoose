@@ -170,6 +170,20 @@ describe("a list", () => {
     expect(screen.queryByRole("note")).toBeNull();
   });
 
+  it("names each value for the cards on a narrow screen, and stays a table there", () => {
+    showRuns(RUNS.slice(0, 1));
+    const headings = screen.getAllByRole("columnheader").map((one) => one.firstChild?.textContent);
+    const buttons = screen.getAllByRole("columnheader").map((one) => one.querySelector("button"));
+    const cells = screen.getAllByRole("cell");
+    expect(cells.map((cell) => cell.dataset["label"])).toEqual(
+      headings.map((heading, index) => buttons[index]?.firstChild?.textContent ?? heading),
+    );
+    // Said outright: a browser drops the built-in role of a table that CSS lays out as cards.
+    for (const part of document.querySelectorAll("table, thead, tbody, tr, th, td")) {
+      expect(part.getAttribute("role")).toBeTruthy();
+    }
+  });
+
   it("gives a date's exact time on hover and to a screen reader", () => {
     showRuns();
     const time = document.querySelector("time");

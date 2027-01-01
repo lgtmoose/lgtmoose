@@ -235,18 +235,26 @@ export function List<Row extends { id: string; repo: string }>({
     );
   } else if (shown.length > 0) {
     list = (
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
+      // On a phone app.css makes each row a card. Some browsers then stop treating it as a table, so
+      // each part says what it is.
+      <div className="table-wrap list">
+        <table role="table">
+          <thead role="rowgroup">
+            <tr role="row">
               {columns.map(({ key, heading, sortBy, descending }) => {
-                if (sortBy === undefined) return <th key={key}>{heading}</th>;
+                if (sortBy === undefined)
+                  return (
+                    <th key={key} role="columnheader">
+                      {heading}
+                    </th>
+                  );
                 const sorted = sort?.key === key ? sort.sign : 0;
                 const first = descending === true ? -1 : 1;
                 const next = (sorted === 0 ? first : -sorted) === 1 ? key : `-${key}`;
                 return (
                   <th
                     key={key}
+                    role="columnheader"
                     {...(sorted === 0
                       ? {}
                       : { "aria-sort": sorted === 1 ? "ascending" : "descending" })}
@@ -268,11 +276,18 @@ export function List<Row extends { id: string; repo: string }>({
               })}
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup">
             {shown.map((row) => (
-              <tr key={row.id}>
+              <tr key={row.id} role="row">
                 {columns.map((column) => (
-                  <td key={column.key}>{column.cell(row)}</td>
+                  <td
+                    key={column.key}
+                    role="cell"
+                    className={`list__${column.key}`}
+                    data-label={column.heading}
+                  >
+                    {column.cell(row)}
+                  </td>
                 ))}
               </tr>
             ))}

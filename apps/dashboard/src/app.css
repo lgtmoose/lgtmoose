@@ -3092,3 +3092,118 @@ td .badge {
   font: 500 12.5px/18px var(--font-mono);
   overflow-wrap: anywhere;
 }
+
+/* Findings and Runs on a narrow screen: a row is a card, and the headings are buttons to sort by. */
+@media (max-width: 860px) {
+  .list {
+    overflow: visible;
+    border: 0;
+  }
+
+  .list :is(table, tbody, td) {
+    display: block;
+  }
+
+  .list thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+  }
+
+  .list thead tr::before {
+    content: "Sort by";
+    color: var(--ink-muted);
+    font-size: 13px;
+  }
+
+  .list th {
+    padding: 0;
+    border: 0;
+    background: none;
+    letter-spacing: normal;
+    text-transform: none;
+  }
+
+  /* Nothing to sort by: only for a screen reader. */
+  .list th:not(:has(.sort)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .list .sort {
+    margin: 0;
+    padding: 6px var(--space-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    font-size: 13px;
+    line-height: 18px;
+  }
+
+  .list [aria-sort] .sort {
+    border-color: var(--ink);
+  }
+
+  .list tbody tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(9em, 1fr));
+    gap: var(--space-3) var(--space-4);
+    margin-bottom: var(--space-3);
+    padding: var(--space-4);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+  }
+
+  .list tbody tr:hover > * {
+    background: none;
+  }
+
+  .list td {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .list td::before {
+    content: attr(data-label);
+    /* A screen reader has the heading already. */
+    content: attr(data-label) / "";
+    display: block;
+    color: var(--ink-muted);
+    font-size: 12px;
+    line-height: 18px;
+  }
+
+  .list :is(.list__severity, .list__finding, .list__where, .list__started, .list__pr) {
+    grid-column: 1 / -1;
+  }
+
+  .list :is(.list__severity, .list__finding, .list__where, .list__started, .list__pr)::before {
+    content: none;
+  }
+
+  .list .list__started {
+    font-weight: 600;
+    font-size: 15px;
+    line-height: 22px;
+  }
+
+  .list .pr-cell {
+    flex-flow: row wrap;
+    gap: 0 var(--space-4);
+    align-items: baseline;
+  }
+
+  .list .finding-where {
+    overflow-wrap: anywhere;
+  }
+
+  .list .finding-cell {
+    min-width: 0;
+  }
+}
