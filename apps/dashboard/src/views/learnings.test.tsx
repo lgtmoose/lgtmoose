@@ -40,10 +40,12 @@ describe("the learnings page", () => {
   const says = (id: string) => within(row(id)).getByRole("status").textContent;
   /** The text of each row shown, in order. */
   const shown = () => [...document.querySelectorAll(".list pre")].map((text) => text.textContent);
-  /** As a click does in a browser. */
-  const press = (id: string, name: string) => {
+  /** As a key does in a browser; a pointer's click has a count. */
+  const press = (id: string, name: string, detail = 0) => {
     button(id, name).focus();
-    fireEvent.click(button(id, name));
+    fireEvent.click(button(id, name), { detail });
+    // Held until the answer, and a browser takes the focus off a disabled button.
+    button(id, name).blur();
   };
   const done = (id: string, status: "active" | "retired", outcome = "done") => ({
     body: { outcome, learning: learning({ id, status }) },
@@ -84,6 +86,43 @@ describe("the learnings page", () => {
       "POST /api/learnings/l3/reject",
       "POST /api/learnings/l1/approve",
     ]);
+  });
+
+  it("scrolls only for a key, and only when the person hasn't scrolled on", async () => {
+    stubApi({
+      "POST /api/learnings/l1/approve": done("l1", "active"),
+      "POST /api/learnings/l2/approve": { status: 403, body: { error: "needs write" } },
+      "POST /api/learnings/l3/approve": done("l3", "active"),
+    });
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    /** What was focused once `id` was answered, and whether it could scroll. */
+    const after = async (id: string, detail: number, meanwhile = () => {}) => {
+      cleanup();
+      vi.stubGlobal("scrollY", 0);
+      renderPage(<Learnings status="pending" learnings={three} activity={NO_ACTIVITY} />);
+      press(id, "Approve", detail);
+      focus.mockClear();
+      meanwhile();
+      await waitFor(() => expect(says(id)).not.toBe(""));
+      const moved = focus.mock.contexts.map((element, index) => [
+        (element as HTMLElement).textContent,
+        focus.mock.calls[index]?.[0]?.preventScroll,
+      ]);
+      return moved;
+    };
+    const scrolled = () => vi.stubGlobal("scrollY", 900);
+    expect(await after("l1", 0)).toEqual([["Text l2", false]]);
+    expect(await after("l2", 0)).toEqual([["Approve", false]]);
+    // The last one, whose next is the first.
+    expect(await after("l3", 1)).toEqual([["Text l3", true]]);
+    expect(await after("l2", 1)).toEqual([["Approve", true]]);
+    expect(await after("l1", 0, scrolled)).toEqual([["Text l1", true]]);
+    expect(await after("l1", 1, scrolled)).toEqual([["Text l1", true]]);
+    // Moved on to something else meanwhile.
+    expect(await after("l1", 0, () => button("l3", "Reject").focus())).toEqual([
+      ["Reject", undefined],
+    ]);
+    expect(document.activeElement).toBe(button("l3", "Reject"));
   });
 
   it("says what a learning is when someone else decided it first", async () => {
@@ -127,6 +166,14 @@ describe("the learnings page", () => {
     press("l1", "Approve");
     await waitFor(() => expect(controls.reloads).toBe(1));
     expect(says("l1")).toBe("");
+  });
+
+  it("says that a change whose answer was lost may have been made", async () => {
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+    renderPage(<Learnings status="pending" learnings={three} activity={NO_ACTIVITY} />);
+    press("l1", "Approve");
+    await waitFor(() => expect(says("l1")).toContain("may or may not have been made"));
+    expect(button("l1", "Approve").disabled).toBe(false);
   });
 
   it("gives the lists of lately what was decided since", async () => {

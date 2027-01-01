@@ -1,5 +1,5 @@
 import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { api, post } from "../api.js";
 import { PrLink, RouteLink, Table } from "../components.js";
 import {
@@ -195,22 +195,24 @@ function decisionText(learning: Learning, already: boolean): string {
 /**
  * Decides learnings where they are: a row stays and says what was decided, so the next one is
  * where it was, and another decision in flight isn't lost. The keyboard goes on to the next
- * learning to decide: to its text, not its button, which a key held down would press.
+ * learning to decide: to its text, not its button, which a key held down would press. After a
+ * click, or once the person has scrolled on, the focus stays at the row and nothing scrolls.
  */
 function useDecisions() {
   const changeFailed = useChangeFailed();
   const [decisions, setDecisions] = useState<ReadonlyMap<string, Decision>>(new Map());
-  const sent = useRef<{ id: string; button: Element | null }>(undefined);
+  const sent = useRef<{ id: string; button: HTMLElement; scrollY: number | undefined }>(undefined);
   useLayoutEffect(() => {
     if (sent.current === undefined) return;
-    const { id, button } = sent.current;
+    const { id, button, scrollY } = sent.current;
     const decision = decisions.get(id);
     if (decision === undefined || decision.busy === true) return;
     sent.current = undefined;
     // Only if the button that was pressed took the keyboard with it.
     if (document.activeElement !== null && document.activeElement !== document.body) return;
+    const stay = scrollY !== window.scrollY;
     if (decision.learning === undefined) {
-      (button as HTMLElement | null)?.focus();
+      button.focus({ preventScroll: stay });
       return;
     }
     const texts = [...document.querySelectorAll<HTMLElement>("[data-learning]")];
@@ -218,12 +220,21 @@ function useDecisions() {
     const next = [...texts.slice(at + 1), ...texts.slice(0, Math.max(at, 0))].find(
       (text) => text.dataset.undecided === "true",
     );
-    (next ?? texts[at])?.focus();
+    (stay ? texts[at] : (next ?? texts[at]))?.focus({ preventScroll: stay });
   }, [decisions]);
 
-  const decide = async (id: string, action: "approve" | "reject"): Promise<void> => {
+  const decide = async (
+    id: string,
+    action: "approve" | "reject",
+    { currentTarget, detail }: MouseEvent<HTMLButtonElement>,
+  ): Promise<void> => {
     const say = (decision: Decision) => setDecisions((now) => new Map(now).set(id, decision));
-    sent.current = { id, button: document.activeElement };
+    // A key's click has no count.
+    sent.current = {
+      id,
+      button: currentTarget,
+      scrollY: detail === 0 ? window.scrollY : undefined,
+    };
     say({ busy: true });
     try {
       const { status: code, body } = await post(
@@ -238,7 +249,10 @@ function useDecisions() {
       // Without the learning, it was deleted meanwhile.
       say({ refused: learningRefusal(code === 200 ? 404 : code, error) });
     } catch (error) {
-      await changeFailed(error, (refused) => say({ refused }));
+      await changeFailed(error, (why) => {
+        const refused = `The dashboard didn't answer (${why}), so the change may or may not have been made.`;
+        say({ refused });
+      });
     }
   };
   return { decisions, decide };
@@ -252,18 +266,23 @@ function Decide({
 }: {
   approve: boolean;
   decision: Decision;
-  onDecide: (action: "approve" | "reject") => void;
+  onDecide: (action: "approve" | "reject", click: MouseEvent<HTMLButtonElement>) => void;
 }): ReactNode {
   return (
     <div className="decide">
       {learning === undefined ? (
         <span className="row-actions">
           {approve ? (
-            <Button size="sm" variant="primary" disabled={busy} onClick={() => onDecide("approve")}>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy}
+              onClick={(click) => onDecide("approve", click)}
+            >
               Approve
             </Button>
           ) : undefined}
-          <Button size="sm" disabled={busy} onClick={() => onDecide("reject")}>
+          <Button size="sm" disabled={busy} onClick={(click) => onDecide("reject", click)}>
             Reject
           </Button>
         </span>
@@ -318,7 +337,7 @@ const SEARCH = {
 function columnsOf(
   status: LearningStatus,
   decisions: ReadonlyMap<string, Decision>,
-  decide: (id: string, action: "approve" | "reject") => Promise<void>,
+  decide: ReturnType<typeof useDecisions>["decide"],
 ): Column<Learning>[] {
   return [
     {
@@ -378,7 +397,7 @@ function columnsOf(
             <Decide
               approve={status === "pending"}
               decision={decisions.get(id) ?? {}}
-              onDecide={(action) => void decide(id, action)}
+              onDecide={(action, click) => void decide(id, action, click)}
             />
           ),
         },

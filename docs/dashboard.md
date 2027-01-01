@@ -118,7 +118,7 @@ Below the list, the Learnings page shows the learnings proposed in the last 7 da
 
 ### Approving and rejecting learnings
 
-A learning you decide stays in its row until you leave the page or load it again. The row says **Approved** or **Rejected** once the server has answered, **Already active** or **Already retired** when someone else decided it first, or why you can't decide it. The keyboard then moves to the next learning to decide.
+A learning you decide stays in its row until you leave the page or load it again. The row says **Approved** or **Rejected** once the server has answered, **Already active** or **Already retired** when someone else decided it first, or why you can't decide it. After a key press, the focus moves to the next learning to decide; after a click, the page stays where it is.
 
 **Approve** makes a pending learning active. **Reject** retires a pending or active one, like `@lgtmoose forget <id>`: its row and its history stay. Both go through the same policy as the PR commands, with you as the actor, so the `learning_events` history records your login:
 
