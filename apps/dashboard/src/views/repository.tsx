@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { SignedOut } from "../api.js";
 import { LocalLink, RouteLink } from "../components.js";
 import { count, money, percent, routePath } from "../format.js";
-import type { Finding, Run, Spend } from "../types.js";
+import type { Finding, PullRequestState, Run, Spend } from "../types.js";
 import { Badge, PageHeader } from "../ui/kit.js";
 import { Meter } from "../ui/meter.js";
 import { Section } from "../ui/section.js";
@@ -22,12 +22,14 @@ import { loadUsage, shareOf } from "./usage.js";
 export interface RepositoryData {
   findings: Finding[];
   runs: Run[];
+  /** What's known of the pull requests in them. */
+  pullRequests: readonly PullRequestState[];
   /** Undefined when it couldn't load: the rest of the page shows anyway. */
   spend: Spend | undefined;
 }
 
 export async function loadRepository(repo: string): Promise<RepositoryData> {
-  const [{ findings }, { runs }, spend] = await Promise.all([
+  const [findings, runs, spend] = await Promise.all([
     loadFindings(repo, undefined),
     loadRuns(repo, undefined),
     loadUsage().then(
@@ -38,7 +40,24 @@ export async function loadRepository(repo: string): Promise<RepositoryData> {
       },
     ),
   ]);
-  return { findings, runs, spend };
+  return {
+    findings: findings.findings,
+    runs: runs.runs,
+    pullRequests: [...(findings.pullRequests ?? []), ...(runs.pullRequests ?? [])],
+    spend,
+  };
+}
+
+type Numbered = Pick<PullRequestState, "repo" | "number">;
+
+/** Tells whether a finding's or a run's pull request is one of `states` that `is` holds for. */
+export function among(
+  states: readonly PullRequestState[],
+  is: "closed" | "yours",
+): (row: Numbered) => boolean {
+  const keyOf = ({ repo, number }: Numbered) => `${repo.toLowerCase()}#${number}`;
+  const keys = new Set(states.filter((state) => state[is] === true).map(keyOf));
+  return (row) => keys.has(keyOf(row));
 }
 
 /** When a run started, or was queued: what its row in the latest runs says. */
@@ -174,36 +193,59 @@ export function Numbers({ facts }: { facts: readonly [string, ReactNode][] }): R
   );
 }
 
+/** Under a count of findings: how many are on closed pull requests, which the page doesn't list. */
+export function OnClosed({
+  listed,
+  isClosed,
+  atLeast = "",
+}: {
+  listed: readonly Finding[];
+  isClosed: (finding: Finding) => boolean;
+  atLeast?: string;
+}): ReactNode {
+  const on = listed.filter(isClosed).length;
+  if (on === 0) return undefined;
+  return <span className="facts__note">{`${count(on)}${atLeast} on closed pull requests`}</span>;
+}
+
 /** One repository: what's open, what needs someone, and what ran last. */
 export function Repository({
   repo,
   findings,
   runs,
+  pullRequests,
   spend,
 }: RepositoryData & { repo: string }): ReactNode {
   useFreshDates();
-  const pulls = pullRequestsOf(findings, runs);
+  const isClosed = among(pullRequests, "closed");
+  const pulls = pullRequestsOf(findings, runs).filter((pull) => !isClosed(pull));
   const allFindings = findings.length < DASHBOARD_LIST_LIMITS.findings;
   const allRuns = runs.length < DASHBOARD_LIST_LIMITS.runs;
-  const atLeast = (value: number) => `${count(value)}${allFindings ? "" : "+"}`;
-  const blocking = findings.filter(isBlocking).length;
+  const blocking = findings.filter(isBlocking);
+  const more = allFindings ? "" : "+";
+  // The most severe come first, so only a list that's all blocking can miss some.
+  const moreBlocking = blocking.length === findings.length ? more : "";
   const all = routePath({ page: "findings", repo });
   const facts: [string, ReactNode][] = [
-    ["Open findings", <LocalLink href={all}>{atLeast(findings.length)}</LocalLink>],
+    [
+      "Open findings",
+      <>
+        <LocalLink href={all}>{`${count(findings.length)}${more}`}</LocalLink>
+        <OnClosed listed={findings} isClosed={isClosed} atLeast={more} />
+      </>,
+    ],
     [
       "Blocking",
-      <LocalLink href={`${all}&severity=blocking`}>
-        {/* The most severe come first, so only a list that's all blocking can miss some. */}
-        {blocking === findings.length ? atLeast(blocking) : count(blocking)}
-      </LocalLink>,
+      <>
+        <LocalLink href={`${all}&severity=blocking`}>
+          {`${count(blocking.length)}${moreBlocking}`}
+        </LocalLink>
+        <OnClosed listed={blocking} isClosed={isClosed} atLeast={moreBlocking} />
+      </>,
     ],
     ["Last run", <Ago iso={runs[0] && startOf(runs[0])} />],
     ["Estimated spend this month", <RepositorySpend repo={repo} spend={spend} />],
   ];
-  const description =
-    pulls.length === 0
-      ? "Something not listed here can hold approval: see the pull request's own page."
-      : "Merged pull requests can still be listed, and something not listed here can hold approval: see each pull request's own page.";
   // Stopped by a cap this month, with the one shown not reached: it can be another one.
   const shownCap = spend?.caps.perRepoMonthlyUsd;
   const shownUsd = spentOn(repo, spend)?.usd ?? 0;
@@ -222,7 +264,12 @@ export function Repository({
       ) : undefined}
       <Section
         title="Pull requests with open findings or unfinished reviews"
-        {...(pulls.length === 0 && runs.length === 0 ? {} : { description })}
+        {...(pulls.length === 0 && runs.length === 0
+          ? {}
+          : {
+              description:
+                "Something not listed here can hold approval: see the pull request's own page.",
+            })}
       >
         {pulls.length === 0 ? (
           <p className="muted">None.</p>

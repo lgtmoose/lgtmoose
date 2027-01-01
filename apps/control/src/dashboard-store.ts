@@ -11,6 +11,7 @@ import {
   postgresSpend,
   providerCooldowns,
   providerUsage,
+  pullRequestDispatches,
   pullRequests,
   reviewRuns,
   tenantUsageRollups,
@@ -381,6 +382,14 @@ export interface DashboardStore {
    * decided; `unknown` when the newest recorded a value this version can't read.
    */
   latestDecision(repo: string, number: number): Promise<LatestDecision>;
+  /**
+   * What's known of the pull requests `pulls` (NIC-2717), and whether `userId` opened each; one
+   * never recorded is left out.
+   */
+  pullRequestStates(
+    pulls: readonly { repo: string; number: number }[],
+    userId: number | undefined,
+  ): Promise<PullRequestState[]>;
   /** Provider use by runs in `repos` since `since`, by provider. */
   providerUse(repos: readonly string[], since: Date): Promise<ProviderUse[]>;
   /** Providers cooling down at `now`. */
@@ -453,6 +462,17 @@ const INPUT_WITH_CACHE = sql`coalesce(${providerUsage.inputTokens}, 0) + coalesc
  * An attempt that fell back or failed ran nothing of its own.
  */
 const PRODUCED_OUTPUT = sql`coalesce(${providerUsage.details}->>'outcome', 'ok') in ('reviewed', 'ok')`;
+
+/** A pull request as the dashboard sends it beside its findings or runs (NIC-2717). */
+export interface PullRequestState {
+  /** owner/name, lowercased */
+  repo: string;
+  number: number;
+  /** Merged or closed, as far as LGTMoose knows. Left out when it isn't known to be. */
+  closed?: true;
+  /** The viewer opened it. Left out when they didn't, or either's GitHub user ID isn't known. */
+  yours?: true;
+}
 
 /**
  * `live`: the deployment is out of shadow mode. Then findings raised in shadow mode that were never
@@ -852,6 +872,53 @@ export function drizzleDashboardStore(
           shadow: row.shadow,
           ...(row.finishedAt === null ? {} : { finishedAt: row.finishedAt.toISOString() }),
         };
+      });
+    },
+    async pullRequestStates(pulls, userId) {
+      const wanted = new Map(
+        pulls.map(({ repo, number }) => {
+          const name = repo.toLowerCase();
+          return [`${name}#${number}`, { repo: name, number }];
+        }),
+      );
+      if (wanted.size === 0) return [];
+      const listed = JSON.stringify([...wanted.values()]);
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({
+            repo: sql<string>`listed.repo`,
+            number: sql<number>`listed.number`,
+            // Rows whose repository differs only by case are one pull request.
+            closed: sql<boolean>`bool_or(${pullRequestDispatches.closedAt} is not null)`,
+            yours:
+              userId === undefined
+                ? sql<boolean>`false`
+                : sql<boolean>`coalesce(bool_or(${pullRequests.authorId} = ${userId}), false)`,
+          })
+          .from(pullRequests)
+          .innerJoin(
+            sql`json_to_recordset(${listed}::json) as listed(repo text, number int)`,
+            and(
+              sql`lower(${pullRequests.repo}) = listed.repo`,
+              sql`${pullRequests.number} = listed.number`,
+            ),
+          )
+          .leftJoin(
+            pullRequestDispatches,
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              sql`${pullRequestDispatches.repo} = listed.repo`,
+              sql`${pullRequestDispatches.number} = listed.number`,
+            ),
+          )
+          .where(eq(pullRequests.tenantId, tenantId))
+          .groupBy(sql`listed.repo`, sql`listed.number`);
+        return rows.map(({ repo, number, closed, yours }) => ({
+          repo,
+          number,
+          ...(closed ? { closed: true as const } : {}),
+          ...(yours ? { yours: true as const } : {}),
+        }));
       });
     },
     async providerUse(repos, since) {

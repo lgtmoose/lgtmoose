@@ -139,6 +139,32 @@ describe("the findings page", () => {
     expect(writeText.mock.calls[0]?.[0]).toContain("Answered: fixed by ada");
   });
 
+  it("says above the copied findings when the pull request is closed, only when it's known", async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const copied: (string | undefined)[] = [];
+    for (const state of [{ closed: true }, {}]) {
+      const pullRequests = [{ repo: "acme/api", number: 7, ...state }];
+      renderPage(
+        <Findings
+          repo="acme/api"
+          pr={7}
+          login="ada"
+          reply={{ findings: [finding()], decision: null, pullRequests }}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Copy for agent" }));
+      expect(await screen.findByText("Copied.")).toBeTruthy();
+      copied.push(writeText.mock.lastCall?.[0]);
+      cleanup();
+    }
+    const [closed, unknown] = copied;
+    expect(unknown).toMatch(/^# LGTMoose findings on acme\/api#7\n/);
+    expect(closed).toBe(
+      `This pull request is merged or closed, so LGTMoose won't review it unless it's reopened.\n\n${unknown ?? ""}`,
+    );
+  });
+
   it("names the organization in ack commands, only with several tenants (NIC-2509)", async () => {
     const writeText = vi.fn((_text: string) => Promise.resolve());
     vi.stubGlobal("navigator", { clipboard: { writeText } });

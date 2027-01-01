@@ -108,6 +108,7 @@ const storesOf = (name: string) => {
       openFindings: async () => reach([]),
       latestDecision: async () => undefined,
       recentRuns: async () => reach([]),
+      pullRequestStates: async () => reach([]),
       answerTarget: async (id: string) =>
         id === FINDING && name === FIRST
           ? {
