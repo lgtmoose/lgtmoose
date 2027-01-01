@@ -95,7 +95,7 @@ describe("a repository's page", () => {
     expect(screen.getByRole("link", { name: "#3" }).getAttribute("href")).toBe(
       "/findings?repo=Acme%2FAPI&pr=3",
     );
-    expect(screen.getAllByText(/merged ones can still be listed/)).toHaveLength(1);
+    expect(screen.getAllByText(/^Merged pull requests can still be listed/)).toHaveLength(1);
   });
 
   it("looks past a run that was turned away with nothing owed", () => {
@@ -125,17 +125,44 @@ describe("a repository's page", () => {
     show([], [], { ...SPEND, repos: [] });
     expect(fact("Estimated spend this month")).toBe("Nothing yet");
     expect(screen.getByText("None.")).toBeTruthy();
-    expect(screen.queryByText(/merged/)).toBeNull();
+    expect(screen.queryByText(/merged/i)).toBeNull();
   });
 
-  it("says what else can hold approval or stop its reviews", () => {
+  it("says that something else can hold approval, once something was reviewed", () => {
     show([], [run(1)]);
     expect(pulls()).toEqual([]);
-    expect(screen.getByText(/^Something not listed here, such as an outdated/)).toBeTruthy();
-    expect(screen.getByText(/^Other spend caps can stop its reviews too/)).toBeTruthy();
+    expect(screen.getByText(/^Something not listed here can hold approval/)).toBeTruthy();
     cleanup();
-    show([], [], { ...SPEND, caps: {} });
-    expect(screen.queryByText(/can hold approval too|Other spend caps/)).toBeNull();
+    show([], []);
+    expect(screen.queryByText(/can hold approval/)).toBeNull();
+  });
+
+  it("says another spend cap stopped a review only when the one shown didn't", () => {
+    const note = () => screen.queryByText(/^A spend cap stopped a review/);
+    const capped = run(1, { status: "turned_away", turnedAway: "spend_cap" });
+    const spent = (usd: number, cap?: number): Spend => ({
+      ...SPEND,
+      caps: cap === undefined ? {} : { perRepoMonthlyUsd: cap },
+      repos: usd === 0 ? [] : [{ repo: "acme/api", usd }],
+    });
+    for (const [runs, spend, expected] of [
+      [[capped], spent(5, 20), true],
+      [[run(2), capped], spent(5, 20), true],
+      [[capped], spent(0, 20), true],
+      [[run(1)], spent(5, 20), false],
+      [[{ ...capped, createdAt: "2026-11-30T10:00:00.000Z" }], spent(5, 20), false],
+      [[run(1), capped], spent(5, 20), false],
+      [[capped], spent(20, 20), false],
+      [[capped], spent(5), false],
+      [[capped], spent(0, 0), false],
+      [[capped], undefined, false],
+    ] as [Run[], Spend | undefined, boolean][]) {
+      renderPage(<Repository repo="acme/api" findings={[]} runs={runs} spend={spend} />);
+      expect(note() !== null).toBe(expected);
+      cleanup();
+    }
+    show([], [capped], spent(0, 0));
+    expect(fact("Estimated spend this month")).toBe("$0.00 of $0.00 (100%)");
   });
 
   it("dates the last run as the list of runs does", () => {

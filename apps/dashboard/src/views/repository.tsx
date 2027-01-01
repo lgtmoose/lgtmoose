@@ -151,20 +151,25 @@ function PullRequests({ repo, pulls }: { repo: string; pulls: readonly PullReque
   );
 }
 
+/** Nothing reads as $0.00, not money()'s four places for small amounts. */
+const dollars = (usd: number): string => (usd === 0 ? "$0.00" : money(usd));
+
 const spentOn = (repo: string, spend: Spend | undefined) =>
   spend?.repos.find((entry) => entry.repo.toLowerCase() === repo.toLowerCase());
 
 /** The repository's estimated spend this month, against its cap. */
 function Spent({ repo, spend }: { repo: string; spend: Spend | undefined }): ReactNode {
   if (spend === undefined) return <span className="muted">Couldn&apos;t load</span>;
-  const spent = spentOn(repo, spend);
-  if (spent === undefined) return <span className="muted">Nothing yet</span>;
+  const spent = spentOn(repo, spend)?.usd;
   const cap = spend.caps.perRepoMonthlyUsd;
-  if (cap === undefined) return money(spent.usd);
-  const share = shareOf(spent.usd, cap);
+  // A cap of 0 stops every review, so it's shown before anything is spent.
+  if (spent === undefined && cap !== 0) return <span className="muted">Nothing yet</span>;
+  const usd = spent ?? 0;
+  if (cap === undefined) return money(usd);
+  const share = shareOf(usd, cap);
   return (
     <>
-      {money(spent.usd)} <span className="muted">{`of ${money(cap)} (${percent(share)})`}</span>
+      {dollars(usd)} <span className="muted">{`of ${dollars(cap)} (${percent(share)})`}</span>
       <Meter share={share} label={`${percent(share)} of the cap`} />
     </>
   );
@@ -196,17 +201,16 @@ export function Repository({
     ["Last run", <Ago iso={runs[0] && startOf(runs[0])} />],
     ["Estimated spend this month", <Spent repo={repo} spend={spend} />],
   ];
-  const description = [
-    pulls.length > 0
-      ? "This page can't tell which are merged, so merged ones can still be listed."
-      : "",
-    // An outdated finding isn't in the list of open ones, and can still hold approval.
-    runs.length > 0
-      ? "Something not listed here, such as an outdated security finding, can hold approval too: see the pull request's own page."
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const description =
+    pulls.length === 0
+      ? "Something not listed here can hold approval: see the pull request's own page."
+      : "Merged pull requests can still be listed, and something not listed here can hold approval: see each pull request's own page.";
+  // Stopped by a cap this month, with the one shown not reached: it can be another one.
+  const shownCap = spend?.caps.perRepoMonthlyUsd;
+  const shownUsd = spentOn(repo, spend)?.usd ?? 0;
+  const stopped = [runs[0], ...pulls.slice(0, SHOWN).map((pull) => pull.unfinished)].some(
+    (run) => run?.turnedAway === "spend_cap" && run.createdAt.startsWith(spend?.month ?? ""),
+  );
   return (
     <>
       <PageHeader title={repo} />
@@ -218,16 +222,15 @@ export function Repository({
           </div>
         ))}
       </dl>
-      {spend?.caps.perRepoMonthlyUsd === undefined ||
-      spentOn(repo, spend) === undefined ? undefined : (
+      {stopped && shownCap !== undefined && shownUsd < shownCap ? (
         <p className="muted">
-          Other spend caps can stop its reviews too, such as a lower one in its{" "}
-          <code>.lgtmoose.yaml</code>, which the dashboard doesn&apos;t show.
+          A spend cap stopped a review. It can be one that isn&apos;t shown here, such as a lower
+          one in the repository&apos;s <code>.lgtmoose.yaml</code>.
         </p>
-      )}
+      ) : undefined}
       <Section
         title="Pull requests with open findings or unfinished reviews"
-        {...(description === "" ? {} : { description })}
+        {...(pulls.length === 0 && runs.length === 0 ? {} : { description })}
       >
         {pulls.length === 0 ? (
           <p className="muted">None.</p>
