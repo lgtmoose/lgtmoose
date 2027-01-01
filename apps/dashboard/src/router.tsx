@@ -386,6 +386,10 @@ export function App({
   const controls = useMemo<PageControls>(
     () => ({
       navigate,
+      replace: (to) => {
+        window.history.replaceState(null, "", to);
+        address.current = readLocation();
+      },
       reload,
       renders: () => renders.current,
       notify: (message) =>

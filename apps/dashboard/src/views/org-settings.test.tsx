@@ -114,6 +114,7 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
       <PageProvider
         value={{
           navigate: () => undefined,
+          replace: () => undefined,
           reload: async () => undefined,
           renders: () => 1,
           notify: () => undefined,
@@ -182,6 +183,7 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
       <PageProvider
         value={{
           navigate: () => undefined,
+          replace: () => undefined,
           reload: async () => undefined,
           renders: () => 1,
           notify: () => undefined,

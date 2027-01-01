@@ -772,6 +772,26 @@ export function when(iso: string | undefined): string {
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 }
 
+// "1 day ago", not "yesterday": it counts blocks of 24 hours, not days on the calendar.
+const AGO = new Intl.RelativeTimeFormat("en", { numeric: "always" });
+const AGO_UNITS = [
+  ["minute", 60, 60],
+  ["hour", 3600, 24],
+  ["day", 86_400, 30],
+  ["month", 2_629_800, 12],
+  ["year", 31_557_600, Infinity],
+] as const;
+
+/** How long ago something was: "just now", "3 hours ago", "1 day ago". Undefined for no date. */
+export function ago(iso: string | undefined, now = Date.now()): string | undefined {
+  const seconds = (now - Date.parse(iso ?? "")) / 1000;
+  if (!Number.isFinite(seconds)) return undefined;
+  if (seconds < 60) return "just now";
+  const [unit, size] =
+    AGO_UNITS.find(([, one, most]) => Math.floor(seconds / one) < most) ?? AGO_UNITS[4];
+  return AGO.format(-Math.max(1, Math.floor(seconds / size)), unit);
+}
+
 /** How long a run took, such as `3m 20s`; "—" until it finished. */
 export function duration(startedAt: string | undefined, finishedAt: string | undefined): string {
   if (startedAt === undefined || finishedAt === undefined) return "—";

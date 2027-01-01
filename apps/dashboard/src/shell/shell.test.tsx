@@ -248,6 +248,40 @@ describe("around a page", () => {
     expect(scrollY).toBe(600);
   });
 
+  it("goes back to a list's filters, and where it was scrolled", async () => {
+    window.history.replaceState(null, "", "/runs?repo=acme%2Fapi");
+    const run = {
+      id: "r",
+      repo: "acme/api",
+      number: 7,
+      kind: "full",
+      providers: [],
+      status: "failed",
+    };
+    stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/repos": { body: REPOS },
+      "GET /api/runs?repo=acme%2Fapi": {
+        body: { runs: [run, { ...run, id: "s", kind: "first" }] },
+      },
+    });
+    let scrollY = 0;
+    vi.spyOn(window, "scrollY", "get").mockImplementation(() => scrollY);
+    vi.stubGlobal("scrollTo", (_x: number, y: number) => (scrollY = y));
+    const { nav } = start();
+    openMenu(await screen.findByRole("combobox", { name: "Kind" }));
+    const first = screen.getByRole("option", { name: "first" });
+    first.focus();
+    fireEvent.keyDown(first, { key: "Enter" });
+    scrollY = 300;
+    fireEvent.click(within(nav).getByRole("link", { name: "Repositories", hidden: true }));
+    await screen.findByRole("heading", { name: "Repositories" });
+    act(() => window.history.back());
+    await screen.findByText("1 of 2 review runs match");
+    expect(window.location.search).toBe("?repo=acme%2Fapi&kind=first");
+    expect(scrollY).toBe(300);
+  });
+
   it("stays where it's scrolled when a notice shows, after going back", async () => {
     const tenants = ["acme", "beta"].map((login) => ({ tenantId: login, login, role: "member" }));
     stubApi({

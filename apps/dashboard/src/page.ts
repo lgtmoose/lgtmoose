@@ -7,6 +7,8 @@ import { createContext, useContext } from "react";
 export interface PageControls {
   /** Navigates to another dashboard path via History pushState without a full reload. */
   navigate: (to: string) => void;
+  /** Changes the address of the page shown, without a load or a step in the browser's history. */
+  replace: (to: string) => void;
   /** Loads the current location again, as a navigation would; resolves once it's done. */
   reload: () => Promise<void>;
   /** How many loads have started: a page's own load tells whether another ran meanwhile. */
@@ -17,6 +19,7 @@ export interface PageControls {
 
 const PageContext = createContext<PageControls>({
   navigate: () => undefined,
+  replace: () => undefined,
   reload: () => Promise.resolve(),
   renders: () => 0,
   notify: () => undefined,

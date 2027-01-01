@@ -1,4 +1,5 @@
 import {
+  DASHBOARD_LIST_LIMITS,
   GITHUB_LOGIN,
   payerOf,
   runtimeConfigSchema,
@@ -396,8 +397,8 @@ export const SESSION_HOURS = 8;
 const SIGN_IN_SECONDS = 10 * 60;
 /** Repositories kept per session; an org with more shows the first ones by name. */
 export const REPO_LIMIT = 2000;
-const FINDINGS_LIMIT = 500;
-const RUNS_LIMIT = 100;
+const FINDINGS_LIMIT = DASHBOARD_LIST_LIMITS.findings;
+const RUNS_LIMIT = DASHBOARD_LIST_LIMITS.runs;
 /** How far back provider usage is summed. */
 export const USAGE_DAYS = 30;
 
