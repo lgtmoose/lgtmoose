@@ -23,6 +23,8 @@ const KEY = Buffer.from("k".repeat(64));
 const NOW = new Date("2026-11-15T10:00:00Z");
 /** What `openFindings` was last asked for: its limit and pull request. */
 const findingsCalls: { limit: number; number: number | undefined }[] = [];
+/** What `pullRequestStates` was last asked for, and for whom. */
+const statesCalls: { pulls: { repo: string; number: number }[]; userId: number | undefined }[] = [];
 const runsCalls: { limit: number; number: number | undefined }[] = [];
 
 function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSession> } {
@@ -125,6 +127,10 @@ function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSessio
         nits: 2,
         shadow: true,
       }));
+    },
+    async pullRequestStates(pulls, userId) {
+      statesCalls.push({ pulls: pulls.map(({ repo, number }) => ({ repo, number })), userId });
+      return pulls.map(({ repo, number }) => ({ repo, number, closed: true as const }));
     },
     async providerUse(repos) {
       return repos.length === 0
@@ -822,6 +828,38 @@ describe("dashboard API", () => {
     expect(runs.runs).toEqual([expect.objectContaining({ decision: "comment", shadow: true })]);
     expect((await get("/api/runs", { repo: "acme/web", pr: "2147483648" })).status).toBe(400);
     expect((await get("/api/runs", { repo: "acme/secret", pr: "1" })).status).toBe(404);
+  });
+
+  it("sends what's known of the pull requests in a list, or of the one asked for (NIC-2717)", async () => {
+    const { deps, cookies } = await signedIn();
+    const get = async (path: string, query: Record<string, string> = {}) => {
+      const response = await handleDashboardRequest(deps, request("GET", path, { cookies, query }));
+      expect(response.status).toBe(200);
+      return JSON.parse(response.body) as Record<string, unknown>;
+    };
+    for (const path of ["/api/findings", "/api/runs"]) {
+      const all = await get(path);
+      const rows = (all.findings ?? all.runs) as { repo: string; number: number }[];
+      const pulls = rows.map(({ repo, number }) => ({ repo, number }));
+      expect(pulls.length).toBeGreaterThan(1);
+      expect(statesCalls.at(-1)).toEqual({ pulls, userId: 4242 });
+      expect(all.pullRequests).toEqual(pulls.map((pull) => ({ ...pull, closed: true })));
+      // The one asked for, also when the list has none of its rows.
+      const one = { repo: "acme/web", number: 44 };
+      expect((await get(path, { repo: "Acme/Web", pr: "44" })).pullRequests).toEqual([
+        { ...one, closed: true },
+      ]);
+      expect(statesCalls.at(-1)?.pulls).toEqual([one]);
+    }
+    // Unreadable: the lists still come, and nothing is said to be closed.
+    deps.store.pullRequestStates = async () => {
+      throw new Error("permission denied");
+    };
+    for (const path of ["/api/findings", "/api/runs"]) {
+      const reply = await get(path);
+      expect(reply.findings ?? reply.runs).not.toEqual([]);
+      expect(reply).not.toHaveProperty("pullRequests");
+    }
   });
 
   it("shows a run's personal providers only to org owners and its author (NIC-1335)", async () => {

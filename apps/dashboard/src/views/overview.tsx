@@ -21,7 +21,7 @@ import {
 } from "../format.js";
 import { usePage } from "../page.js";
 import { sectionOf } from "../setting-options.js";
-import type { CredentialStatus, Finding, Learning, Me, Run } from "../types.js";
+import type { CredentialStatus, Finding, Learning, Me, PullRequestState, Run } from "../types.js";
 import { Button, EmptyState, PageHeader } from "../ui/kit.js";
 import { Section } from "../ui/section.js";
 import { loadContributors, type ContributorsData } from "./contributors.js";
@@ -29,14 +29,16 @@ import { loadFindings, type FindingsReply } from "./findings.js";
 import { useFreshDates } from "./list.js";
 import { LatestRuns } from "./pull-request.js";
 import {
+  among,
   dollars,
   isBlocking,
   Numbers,
+  OnClosed,
   pullRequestsOf,
   Spent,
   type PullRequest,
 } from "./repository.js";
-import { loadRuns } from "./runs.js";
+import { loadRuns, type RunsReply } from "./runs.js";
 import { loadUsage, shareOf, type UsageData } from "./usage.js";
 
 /** A load's outcome, so a failure waits for its place instead of rejecting unheard. */
@@ -51,7 +53,7 @@ function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
 
 export interface OverviewLoads {
   findings: Promise<Settled<FindingsReply>>;
-  runs: Promise<Settled<{ runs: Run[] }>>;
+  runs: Promise<Settled<RunsReply>>;
   usage: Promise<Settled<UsageData>>;
   learnings: Promise<Settled<{ learnings: Learning[] }>>;
   contributors: Promise<Settled<ContributorsData>>;
@@ -376,14 +378,18 @@ interface PullTodos {
 
 /**
  * The pull requests that need someone, as the gate decides: with blocking findings, changes
- * requested, or a review that failed or waits. Blocking ones first, then newest, and those
- * held with no finding open last.
+ * requested, or a review that failed or waits. Those to fix come first, and those held with no
+ * finding open last. Among each, the viewer's own, then the most blocking ones, then newest. One
+ * that's closed needs nobody.
  */
 function pullTodos(
   findings: readonly Finding[] | undefined,
   runs: readonly Run[],
+  states: readonly PullRequestState[],
   me: Me,
 ): PullTodos {
+  const isClosed = among(states, "closed");
+  const isYours = among(states, "yours");
   const owned = (repo: string) =>
     me.ownerOrgs.some((org) => org.toLowerCase() === repo.split("/")[0]?.toLowerCase());
   const keyOf = ({ repo, number }: { repo: string; number: number }) => `${repo}#${number}`;
@@ -402,10 +408,11 @@ function pullTodos(
     }
   }
 
-  const found: { pull: PullRequest; weight: number; todo: Todo }[] = [];
+  const found: { pull: PullRequest; group: number; blocking: number; todo: Todo }[] = [];
   let shouldFix = 0;
   let otherwiseHeld = false;
   for (const [about, pull] of pulls) {
+    if (isClosed(pull)) continue;
     const { repo, number, unfinished } = pull;
     const last = decided.get(about);
     const blocking = pull.findings.filter(isBlocking);
@@ -428,7 +435,8 @@ function pullTodos(
       const label = answers ? "Fix or answer" : "See what to fix";
       found.push({
         pull,
-        weight: blocking.length,
+        group: 0,
+        blocking: blocking.length,
         todo: {
           ...todo,
           what: (
@@ -467,15 +475,19 @@ function pullTodos(
           {`: ${says}.`}
         </>
       );
-      // Those with no finding open come last: one merged since stays here, and mustn't push others out.
-      const weight = state === undefined ? -1 : 0;
-      found.push({ pull, weight, todo: { ...todo, what, action: { label, href, about } } });
+      const group = state === undefined ? 2 : 1;
+      const action = { label, href, about };
+      found.push({ pull, group, blocking: 0, todo: { ...todo, what, action } });
     } else if (counted.length > 0) shouldFix += 1;
     else if (!active && last?.decision === "comment" && last.shadow !== true) otherwiseHeld = true;
   }
   found.sort(
     (a, b) =>
-      b.weight - a.weight || b.pull.at.localeCompare(a.pull.at) || b.pull.number - a.pull.number,
+      a.group - b.group ||
+      Number(isYours(b.pull)) - Number(isYours(a.pull)) ||
+      b.blocking - a.blocking ||
+      b.pull.at.localeCompare(a.pull.at) ||
+      b.pull.number - a.pull.number,
   );
   return { todos: found.map(({ todo }) => todo), shouldFix, otherwiseHeld };
 }
@@ -572,7 +584,15 @@ function Missing({ settled }: { settled: unknown }): ReactNode {
 }
 
 /** Open findings and their severities, each linking to its list, and an owner's spend. */
-function OverviewNumbers({ replies, owner }: { replies: Replies; owner: boolean }): ReactNode {
+function OverviewNumbers({
+  replies,
+  isClosed,
+  owner,
+}: {
+  replies: Replies;
+  isClosed: (finding: Finding) => boolean;
+  owner: boolean;
+}): ReactNode {
   const findings = valueOf(replies.findings)?.findings;
   const spend = valueOf(replies.usage)?.spend;
   const all = routePath({ page: "findings", repo: undefined });
@@ -584,9 +604,12 @@ function OverviewNumbers({ replies, owner }: { replies: Replies; owner: boolean 
     const atLeast =
       capped && (severity === undefined || findings.at(-1)?.severity === severity) ? "+" : "";
     return (
-      <LocalLink href={severity === undefined ? all : `${all}?severity=${severity}`}>
-        {`${count(listed.length)}${atLeast}`}
-      </LocalLink>
+      <>
+        <LocalLink href={severity === undefined ? all : `${all}?severity=${severity}`}>
+          {`${count(listed.length)}${atLeast}`}
+        </LocalLink>
+        <OnClosed listed={listed} isClosed={isClosed} atLeast={atLeast} />
+      </>
     );
   };
   const facts: [string, ReactNode][] = isForbidden(replies.findings)
@@ -668,7 +691,10 @@ export function Overview({
 
   const findings = valueOf(replies.findings)?.findings;
   const runs = valueOf(replies.runs)?.runs;
-  const pulls = pullTodos(findings, runs ?? [], me);
+  const states = [replies.findings, replies.runs].flatMap(
+    (reply) => (reply?.ok === true ? reply.value.pullRequests : undefined) ?? [],
+  );
+  const pulls = pullTodos(findings, runs ?? [], states, me);
   const usageName = owner ? "spend and provider cooldowns" : "provider cooldowns";
   const checks: { name: string; sources: readonly Source[]; todos: Todo[] }[] = [
     { name: "model keys", sources: [], todos: modelKeyTodos(me, owner) },
@@ -754,7 +780,7 @@ export function Overview({
       )}
       {nothingYet ? undefined : (
         <>
-          <OverviewNumbers replies={replies} owner={owner} />
+          <OverviewNumbers replies={replies} isClosed={among(states, "closed")} owner={owner} />
           {runs === undefined ? undefined : (
             <LatestRuns repo={undefined} runs={{ runs }} count={5} />
           )}

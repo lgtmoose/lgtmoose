@@ -399,6 +399,93 @@ describe("the Overview", () => {
     expect((await lines()).map((line) => line.split(":")[0])).toEqual(["acme/api#8", "acme/api#9"]);
   });
 
+  it("leaves closed pull requests out, and says how many of the numbers they are", async () => {
+    const findings = [
+      finding("blocking", "f1"),
+      finding("blocking", "f2", { number: 8 }),
+      finding("should_fix", "f3", { number: 9 }),
+      finding("should_fix", "f4", { number: 9 }),
+    ];
+    const runs = [
+      run(10, { status: "failed" }),
+      run(11, { decision: "request_changes", blocking: 1 }),
+      run(12, { decision: "comment" }),
+      run(13, { status: "failed" }),
+    ];
+    const state = (number: number, known = {}) => ({ repo: "acme/api", number, ...known });
+    const closed = { closed: true };
+    // Which of the two replies says so doesn't matter. Nothing is known of #13.
+    stubAll({
+      ...CALM,
+      "GET /api/findings": {
+        body: { findings, pullRequests: [state(7), state(8, closed), state(9, closed)] },
+      },
+      "GET /api/runs": {
+        body: { runs, pullRequests: [state(10, closed), state(11, closed), state(12, closed)] },
+      },
+    });
+    show();
+    expect(await lines()).toEqual([
+      "acme/api#7 has 1 blocking finding.",
+      "acme/api#13: a run failed.",
+    ]);
+    expect(fact("Open findings")?.textContent).toBe("43 on closed pull requests");
+    expect(fact("Blocking")?.textContent).toBe("21 on closed pull requests");
+    expect(fact("Should fix")?.textContent).toBe("22 on closed pull requests");
+    expect(screen.getByRole("link", { name: "4" }).getAttribute("href")).toBe("/findings");
+    // They're still among the latest runs.
+    expect(screen.getByRole("link", { name: "acme/api#10" })).toBeTruthy();
+  });
+
+  it("says nothing needs you when only closed pull requests would be listed", async () => {
+    const pullRequests = [1, 2, 7].map((number) => ({ repo: "acme/api", number, closed: true }));
+    stubAll({
+      ...CALM,
+      "GET /api/findings": { body: { findings: [finding("blocking", "f1")], pullRequests } },
+      "GET /api/runs": {
+        body: {
+          runs: [run(1, { status: "failed" }), run(2, { decision: "comment" })],
+          pullRequests,
+        },
+      },
+    });
+    show();
+    expect(await lines()).toEqual([]);
+    expect(screen.getByText("Nothing needs you right now.")).toBeTruthy();
+    expect(screen.queryByText(/^Approval can still wait/)).toBeNull();
+  });
+
+  it("lists your own pull requests first among those to fix, those that wait and those held", async () => {
+    const at = (day: number) => ({ createdAt: `2026-12-0${day}T10:00:00Z` });
+    const findings = [
+      finding("blocking", "f1", { number: 1, ...at(9) }),
+      finding("blocking", "f2", { number: 1, ...at(9) }),
+      finding("blocking", "f3", { number: 2, ...at(1) }),
+    ];
+    const held = { decision: "request_changes" as const, blocking: 1 };
+    const runs = [
+      run(3, { status: "failed" }),
+      run(4, { status: "failed" }),
+      run(5, held),
+      run(6, held),
+    ];
+    const pullRequests = [2, 4, 6].map((number) => ({ repo: "acme/api", number, yours: true }));
+    const order = async (known: object) => {
+      stubAll({
+        ...CALM,
+        "GET /api/findings": { body: { findings, ...known } },
+        "GET /api/runs": { body: { runs: [...runs, run(7, held)] } },
+      });
+      show();
+      const listed = (await lines()).map((line) => line.replace(/^acme\/api#(\d).*/, "$1"));
+      cleanup();
+      return listed.join("");
+    };
+    expect(await order({ pullRequests })).toBe("21436");
+    // From an older API, or with none of them yours: as before.
+    expect(await order({})).toBe("12437");
+  });
+
   it("lists five pull requests, and says where the rest are", async () => {
     const findings = [1, 2, 3, 4, 5, 6, 7].map((n) => finding("blocking", `f${n}`, { number: n }));
     stubAll({ ...CALM, "GET /api/findings": { body: { findings } } });

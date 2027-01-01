@@ -186,6 +186,17 @@ export interface Finding extends AgentFinding {
   createdAt?: string;
 }
 
+/** What the API knows of a pull request that has findings or runs (NIC-2717). */
+export interface PullRequestState {
+  /** owner/name, lowercased */
+  repo: string;
+  number: number;
+  /** Merged or closed. Absent when it isn't known to be, which doesn't say that it's open. */
+  closed?: boolean;
+  /** The viewer opened it. Absent when they didn't, or that isn't known. */
+  yours?: boolean;
+}
+
 export interface Run {
   id: string;
   repo: string;

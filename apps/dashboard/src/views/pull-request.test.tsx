@@ -63,14 +63,21 @@ function show(
   {
     findings = [],
     runs = { runs: [DECIDED] },
-  }: { findings?: Finding[]; runs?: PullRequestRuns } = {},
+    closed,
+  }: { findings?: Finding[]; runs?: PullRequestRuns; closed?: boolean } = {},
 ) {
   renderPage(
     <Findings
       repo="acme/api"
       pr={7}
       login="ada"
-      reply={{ findings, ...(decision === undefined ? {} : { decision }) }}
+      reply={{
+        findings,
+        ...(decision === undefined ? {} : { decision }),
+        ...(closed === undefined
+          ? {}
+          : { pullRequests: [{ repo: "acme/api", number: 7, ...(closed ? { closed } : {}) }] }),
+      }}
       runs={runs}
     />,
   );
@@ -103,6 +110,25 @@ describe("a pull request's page", () => {
     expect(within(status).getByRole("link", { name: "on GitHub" }).getAttribute("href")).toBe(
       "https://github.com/acme/api/pull/7",
     );
+  });
+
+  it("says when it's merged or closed, and that what's left was to do", () => {
+    const says =
+      "This pull request is merged or closed, so LGTMoose won't review it unless it's reopened.";
+    for (const decision of [DECISION, null, undefined]) {
+      expect(show(decision, { findings: [FINDING], closed: true }).textContent).toContain(says);
+      cleanup();
+    }
+    const closed = within(show(DECISION, { findings: [FINDING], closed: true }));
+    expect(closed.getByRole("heading", { name: "What was left to do" })).toBeTruthy();
+    cleanup();
+    // Not known to be: it doesn't say that it's open either.
+    for (const known of [false, undefined]) {
+      const status = show(DECISION, known === undefined ? {} : { closed: known });
+      expect(status.textContent).not.toMatch(/merged or closed|is open/);
+      expect(within(status).getByRole("heading", { name: "What to do next" })).toBeTruthy();
+      cleanup();
+    }
   });
 
   it("leaves out the filters only when there's nothing to filter", () => {

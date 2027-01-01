@@ -4,16 +4,19 @@ import type { ReactNode } from "react";
 import { api } from "../api.js";
 import { PrLink, RouteLink } from "../components.js";
 import { duration, findingsQuery, money, routeTitle, runProvidersLabel, when } from "../format.js";
-import type { Run } from "../types.js";
+import type { PullRequestState, Run } from "../types.js";
 import { Card, PageHeader } from "../ui/kit.js";
 import { Ago, List, type Column, type Filter } from "./list.js";
 import { DecisionBadge, RunStatusBadge } from "./review-badges.js";
 
-export function loadRuns(
-  repo: string | undefined,
-  pr: number | undefined,
-): Promise<{ runs: Run[] }> {
-  return api<{ runs: Run[] }>(`/api/runs${findingsQuery(repo, pr)}`);
+export interface RunsReply {
+  runs: Run[];
+  /** Absent from an older API, or when it couldn't be read. */
+  pullRequests?: PullRequestState[];
+}
+
+export function loadRuns(repo: string | undefined, pr: number | undefined): Promise<RunsReply> {
+  return api<RunsReply>(`/api/runs${findingsQuery(repo, pr)}`);
 }
 
 /** Why a run was turned away when a review is still owed; the other reasons leave nothing to do. */

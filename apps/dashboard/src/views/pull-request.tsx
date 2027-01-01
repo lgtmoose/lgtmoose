@@ -53,6 +53,10 @@ function Prose({ text }: { text: string }): ReactNode {
     ));
 }
 
+/** What a merged or closed pull request's page says, and the text copied from it for an agent. */
+export const CLOSED =
+  "This pull request is merged or closed, so LGTMoose won't review it unless it's reopened.";
+
 /** A run since the decision that may change it, or that ended without deciding anything. */
 function Newer({
   decision,
@@ -84,12 +88,15 @@ function Newer({
 /** The top of a pull request's page: what was decided, what holds it, and what to do next. */
 export function PullRequestStatus({
   decision,
+  closed = false,
   findings,
   runs,
   children,
 }: {
   /** Null when no run has decided yet; undefined when the API couldn't read what one did. */
   decision: RunDecision | null | undefined;
+  /** It's known to be merged or closed; which one isn't. */
+  closed?: boolean;
   /** As the page shows them, with the answers given on it. */
   findings: readonly Finding[];
   runs: PullRequestRuns;
@@ -125,6 +132,7 @@ export function PullRequestStatus({
       ) : (
         <h2 className="pr-status__title">{unknown}</h2>
       )}
+      {closed ? <p>{CLOSED}</p> : undefined}
       {"failed" in runs ? (
         <p>{`The runs couldn't load, so there may be a newer one. ${runs.failed}`}</p>
       ) : (
@@ -133,7 +141,7 @@ export function PullRequestStatus({
       )}
       {decision ? (
         <>
-          <h3 className="pr-status__next">What to do next</h3>
+          <h3 className="pr-status__next">{closed ? "What was left to do" : "What to do next"}</h3>
           <ul>
             {decisionMeaning(decision, findings).map((line) => (
               <li key={line}>
