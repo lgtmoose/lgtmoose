@@ -155,6 +155,9 @@ interface Shown {
   scroll?: number | undefined;
 }
 
+/** A notice above the page, which stays where it's scrolled. */
+const withNotice = (now: Shown, notice: string): Shown => ({ ...now, notice, scroll: undefined });
+
 const EMPTY_EXTENSIONS: readonly DashboardExtension[] = [];
 
 function ByoErrorBanner({
@@ -214,8 +217,8 @@ export function App({
 }: {
   nav: Element;
   account: Element;
-  organization?: Element;
-  tools?: Element;
+  organization?: Element | undefined;
+  tools?: Element | undefined;
   extensions?: readonly DashboardExtension[];
 }): ReactNode {
   const [me, setMe] = useState<Me>();
@@ -325,7 +328,7 @@ export function App({
               ? res.body.error
               : `Could not switch organization (${res.status}).`;
           setMenuOpen(false);
-          setShown((now) => ({ ...now, notice: message }));
+          setShown((now) => withNotice(now, message));
           return;
         }
         // The last organization's page goes at once.
@@ -338,7 +341,7 @@ export function App({
           return;
         }
         setMenuOpen(false);
-        setShown((now) => ({ ...now, notice: errorText(error) }));
+        setShown((now) => withNotice(now, errorText(error)));
       } finally {
         setSwitchingTenant(false);
       }
@@ -387,9 +390,7 @@ export function App({
       renders: () => renders.current,
       notify: (message) =>
         setShown((now) =>
-          now.load === renders.current && now.page !== undefined
-            ? { ...now, notice: message }
-            : now,
+          now.load === renders.current && now.page !== undefined ? withNotice(now, message) : now,
         ),
     }),
     [navigate, reload],

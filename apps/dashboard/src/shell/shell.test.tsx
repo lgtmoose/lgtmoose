@@ -247,4 +247,30 @@ describe("around a page", () => {
     await screen.findByText("acme/api");
     expect(scrollY).toBe(600);
   });
+
+  it("stays where it's scrolled when a notice shows, after going back", async () => {
+    const tenants = ["acme", "beta"].map((login) => ({ tenantId: login, login, role: "member" }));
+    stubApi({
+      "GET /api/me": { body: { ...ME, multiTenant: true, activeTenantId: "acme", tenants } },
+      "GET /api/repos": { body: REPOS },
+      "GET /api/runs": { body: { runs: [] } },
+      "POST /api/tenant": { status: 403, body: { error: "You can't open beta." } },
+    });
+    let scrollY = 0;
+    vi.spyOn(window, "scrollY", "get").mockImplementation(() => scrollY);
+    vi.stubGlobal("scrollTo", (_x: number, y: number) => (scrollY = y));
+    const { nav } = start();
+    await screen.findByText("acme/api");
+    scrollY = 200;
+    fireEvent.click(within(nav).getByRole("link", { name: "Runs" }));
+    await screen.findByRole("heading", { name: "Review runs" });
+    act(() => window.history.back());
+    await screen.findByText("acme/api");
+    expect(scrollY).toBe(200);
+    scrollY = 700;
+    openMenu(screen.getByRole("button", { name: "Organization: acme" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "beta" }));
+    expect(await screen.findByText("You can't open beta.")).toBeTruthy();
+    expect(scrollY).toBe(700);
+  });
 });

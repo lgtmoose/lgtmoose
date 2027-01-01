@@ -1,7 +1,7 @@
 /*
  * The LGTMoose dashboard's styles. Tokens first, as CSS custom properties: light by default,
  * dark when the system asks for it (unless the person chose light), or when they chose dark
- * (`data-theme` on <html>, set by the theme toggle). Then the base elements, the shell, the
+ * (`data-theme` on <html>, set by the account menu or the sign-in page's toggle). Then the base elements, the shell, the
  * component kit (src/ui) and the pages' own classes.
  */
 
@@ -465,6 +465,11 @@ main:focus {
     justify-content: center;
   }
 
+  [data-sidebar="collapsed"] .sidebar .lockup {
+    width: 24px;
+    overflow: hidden;
+  }
+
   /* Only the mark, the icons and the initials stay; the names are still read out. */
   [data-sidebar="collapsed"] .lockup__name,
   [data-sidebar="collapsed"] .sidebar :is(.nav__label, .nav__heading, .sidebar-menu__name) {
@@ -505,7 +510,8 @@ main:focus {
 
   .sidebar {
     z-index: 10;
-    height: var(--bar-height);
+    height: auto;
+    min-height: var(--bar-height);
     padding: 0 var(--space-3);
     justify-content: center;
     border-right: 0;
@@ -520,9 +526,16 @@ main:focus {
     padding: 0;
   }
 
-  .sidebar > :not(.sidebar__top),
+  .sidebar:has(.menu-button) > :not(.sidebar__top),
+  .sidebar > :empty,
   .sidebar .collapse-button {
     display: none;
+  }
+
+  /* With no drawer to hold them, the sidebar's contents stay, and scroll away with the page. */
+  .sidebar:not(:has(.menu-button)) {
+    position: static;
+    padding-block: var(--space-2);
   }
 
   main {
