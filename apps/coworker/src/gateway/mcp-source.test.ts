@@ -157,12 +157,17 @@ describe("an MCP tool source", () => {
       ),
       mail: wrap(Buffer.from("The order is overdue. ".repeat(400)).toString("base64"), 76),
       uneven: `${wrap(file, 76)}\nAAEb\n${wrap(file, 76)}`,
+      ids: `${"AAEb".repeat(37)}AAE=\n`.repeat(40),
+      digests: wrap(file, 64),
+      signed: `${wrap(file, 76)}\nRegards`,
+      digest: `${"AAEb".repeat(15)}\n${file}`,
+      breaks: "\n".repeat(4_000_000),
       hex: wrap("00ff".repeat(1500), 64),
       slashes: "\\".repeat(200_000),
     };
     for (const [width, end] of [
       [76, "\r\n"],
-      [64, "\n"],
+      [60, "\n"],
     ] as const) {
       const data = wrap(file, width, end);
       const shown = { file: "[6004 characters of data, not shown]", ...kept };

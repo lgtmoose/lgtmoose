@@ -253,16 +253,19 @@ function withoutFiles(json: string): string {
 }
 
 /**
- * Base64 without the escaped line breaks that encoders put in it, as in a mail (NIC-2687): every line
- * but the last is as long, 60 characters or more, and holds whole groups of 4. Else the value as it is.
+ * Base64 without the escaped line breaks that encoders put in it, after each 60 or 76 characters
+ * (NIC-2687). Lines of another length may be ids, one on each: those, and other text, stay as they are.
  */
 function unwrapped(value: string): string {
-  const lines = value.split(/(?<!\\)(?:\\+[nr])+/);
+  const lines = value.split(/(?<!\\)\\+[nr]/).filter((line) => line !== "");
+  const last = lines.pop() ?? "";
   const width = lines[0]?.length ?? 0;
-  const last = lines.findLastIndex((line) => line !== "");
   const isWrapped =
-    width >= 60 && width % 4 === 0 && lines.every((line, i) => i >= last || line.length === width);
-  return isWrapped ? lines.join("") : value;
+    (width === 60 || width === 76) &&
+    lines.every((line) => line.length === width && !line.includes("=")) &&
+    last.length <= width &&
+    last.length % 4 === 0;
+  return isWrapped ? lines.join("") + last : value;
 }
 
 function fieldsOf(structured: unknown): unknown {
