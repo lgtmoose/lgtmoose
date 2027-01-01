@@ -12,7 +12,7 @@ export interface ChannelMessage {
   readonly user?: unknown;
   readonly bot_id?: unknown;
   readonly text?: unknown;
-  /** What the person typed, with its emoji and styles marked. */
+  /** What the person typed, with its styles marked. */
   readonly blocks?: unknown;
   readonly reply_count?: unknown;
   readonly reactions?: unknown;
@@ -48,7 +48,8 @@ const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|$)/;
  * The unanswered questions in a channel's messages, oldest first (NIC-1982). Plain
  * rules and no model: a person's message that holds a question, has waited two hours to a day,
  * and that no one has replied to, reacted to or spoken after for half an hour. A question that
- * mentions someone waits for them, so it isn't picked. A bot's message never is, so two bots can't
+ * mentions someone waits for them, so it isn't picked, nor is one with struck-out text, whose asker
+ * went back to it (NIC-2680). A bot's message never is, so two bots can't
  * set each other off.
  */
 export function unansweredQuestions(
@@ -72,7 +73,8 @@ export function unansweredQuestions(
         !message.reply_count &&
         !(Array.isArray(message.reactions) && message.reactions.length > 0) &&
         typeof message.text === "string" &&
-        asks(withoutMarked(message.text, message.blocks)) &&
+        asks(message.text) &&
+        !struckOut(message.blocks) &&
         !people.some(
           (other) => other.user !== user && other.at > at && other.at - at <= ANSWER_WINDOW_MS,
         )
@@ -82,27 +84,14 @@ export function unansweredQuestions(
     .map(({ ts, user }) => ({ messageId: ts, userId: user }));
 }
 
-/** The text without the emoji and the struck-out words that its blocks mark (NIC-2680). */
-function withoutMarked(text: string, part: unknown): string {
-  if (Array.isArray(part)) return part.reduce<string>(withoutMarked, text);
-  const { type, name, style, elements, ...typed } = (part ?? {}) as Readonly<
-    Record<string, unknown>
-  >;
-  if (Array.isArray(elements)) return withoutMarked(text, elements);
-  if (type === "emoji")
-    return text.replace(`:${String(name)}:`, " ").replace(/ :skin-tone-\d:/, " ");
-  const struck = type === "text" && (style as { strike?: unknown } | undefined)?.strike === true;
-  const lines = struck ? escaped(String(typed["text"])).split("\n") : [];
-  return lines.reduce(
-    // The question mark after a struck-out question is its own.
-    (rest, line) => rest.replace(line.trim(), " ").replace(/~\s*~[?？]?/, " "),
-    text,
-  );
-}
-
-/** As Slack writes it in a message's text. */
-function escaped(text: string): string {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+/** Whether any text in a message's blocks is struck out. */
+function struckOut(part: unknown): boolean {
+  if (Array.isArray(part)) return part.some(struckOut);
+  const { style, elements } = (part ?? {}) as {
+    style?: { strike?: unknown };
+    elements?: unknown;
+  };
+  return style?.strike === true || (Array.isArray(elements) && struckOut(elements));
 }
 
 /** Whether a message asks the channel something, outside code, quotes and links. */
@@ -112,7 +101,6 @@ function asks(text: string): boolean {
     .replace(/```[\s\S]*?```|`[^`]*`/g, " ")
     .replace(/^&gt;.*$/gm, " ")
     .replace(/<[^>]*>/g, " ")
-    .replace(/\s+/g, " ")
     .trim();
   const length = said.length + (said.match(CJK)?.length ?? 0);
   return length >= QUESTION_MIN_CHARS && QUESTION_MARK.test(said);

@@ -56,27 +56,19 @@ describe("unansweredQuestions (NIC-1982)", () => {
     expect(unansweredQuestions([ask({ text })], now)).toHaveLength(1);
   });
 
-  describe("leaves out what a message's blocks mark (NIC-2680)", () => {
-    const typed = (text: string, strike = false) => ({ type: "text", text, style: { strike } });
-    const pray = { type: "emoji", name: "pray" };
-    const known = "Does anyone know?";
-
-    it.each<[string, boolean, object[]]>([
-      [`${known}:pray:`, true, [typed(known), pray]],
-      [`${known}:pray::skin-tone-2: thanks`, true, [typed(known), pray, typed(" thanks")]],
-      ["lunch?:pray:", false, [typed("lunch?"), pray]],
-      ["lunch? :pray: ok", false, [typed("lunch? "), pray, typed(" ok")]],
-      [`~${known}~ found it, thanks`, false, [typed(known, true), typed(" found it, thanks")]],
-      [`*~${known}~* found it, thanks`, false, [typed(known, true), typed(" found it, thanks")]],
-      ["~Does R&amp;D know~? found it", false, [typed("Does R&D know", true), typed("? found it")]],
-      ["~`x` fails?~ fixed it now", false, [typed("x", true), typed(" fails?", true)]],
-      [`~Not this one.~ ${known}`, true, [typed("Not this one.", true), typed(` ${known}`)]],
-      ["Is it ~€500? (~€50 before)", true, [typed("Is it ~€500? (~€50 before)")]],
-      [`&gt; ${known}\nI wrote that up`, false, [typed("I wrote that up")]],
-    ])("%s", (text, expected, elements) => {
-      const blocks = [{ type: "rich_text", elements: [{ type: "rich_text_section", elements }] }];
-      expect(unansweredQuestions([ask({ text, blocks })], now)).toHaveLength(expected ? 1 : 0);
-    });
+  it("skips a message with struck-out text (NIC-2680)", () => {
+    const withStyle = (style?: object) => {
+      const elements = [
+        { type: "emoji", name: "key" },
+        { type: "text", text: "How do I?", style },
+      ];
+      const section = { type: "rich_text_section", elements };
+      const list = { type: "rich_text_list", style: "bullet", elements: [section] };
+      return ask({ blocks: [{ type: "image" }, { type: "rich_text", elements: [list] }] });
+    };
+    expect(unansweredQuestions([withStyle({ strike: true })], now)).toEqual([]);
+    expect(unansweredQuestions([withStyle({ bold: true })], now)).toHaveLength(1);
+    expect(unansweredQuestions([withStyle()], now)).toHaveLength(1);
   });
 
   it("skips a question someone else spoke after within half an hour, as that may answer it", () => {
