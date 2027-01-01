@@ -1,5 +1,6 @@
 import type { OrgRole } from "@lgtmoose/learnings";
 import { GitHubError, type GitHubClient } from "@lgtmoose/poster";
+import { z } from "zod";
 import { toPermission, type Permission } from "./thread-policy.js";
 
 /**
@@ -103,4 +104,46 @@ export async function orgRole(
     });
     return "none";
   }
+}
+
+/** One entry of a branch's activity: what changed it, to which commit, and who did. */
+export interface BranchActivity {
+  /** As GitHub gives it: `refs/heads/<branch>`. */
+  ref: string;
+  /** GitHub's `activity_type`: `push`, `force_push`, `branch_creation`, `pr_merge` and others. */
+  type: string;
+  /** The commit it left the branch at. */
+  after: string;
+  /** Undefined when GitHub names nobody. */
+  actor?: { login: string; type: string };
+}
+
+const activitySchema = z.array(
+  z.object({
+    ref: z.string(),
+    activity_type: z.string(),
+    after: z.string(),
+    actor: z.object({ login: z.string(), type: z.string() }).nullable(),
+  }),
+);
+
+/**
+ * The newest activity on a branch (NIC-1987), which names who pushed its head; undefined with none.
+ * Needs Contents read. Throws when it can't be read, so a caller can't take that for an answer.
+ */
+export async function latestBranchActivity(
+  client: Pick<GitHubClient, "request">,
+  target: { owner: string; repo: string },
+  branch: string,
+): Promise<BranchActivity | undefined> {
+  const ref = encodeURIComponent(`refs/heads/${branch}`);
+  const [entry] = activitySchema.parse(
+    await client.request<unknown>(
+      "GET",
+      `/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/activity?ref=${ref}&direction=desc&per_page=1`,
+    ),
+  );
+  if (entry === undefined) return undefined;
+  const { activity_type: type, after, actor } = entry;
+  return { ref: entry.ref, type, after, ...(actor === null ? {} : { actor }) };
 }

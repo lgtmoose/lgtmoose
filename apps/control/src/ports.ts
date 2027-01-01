@@ -17,6 +17,7 @@ import type { ListedReviewComment, Poster, PullRef } from "@lgtmoose/poster";
 import type { CommentLink, UnlinkedFinding } from "./relink.js";
 import type { TicketProvider } from "@lgtmoose/tickets";
 import type { ReviewThread, ReviewThreadReader } from "./threads.js";
+import type { BranchActivity } from "./github-access.js";
 import type { Permission } from "./thread-policy.js";
 import type { ReplyStore } from "./replies.js";
 import type { NamedCheckStore } from "./named-checks.js";
@@ -796,6 +797,11 @@ export interface ControlDeps {
      * resolution never counts.
      */
     permission?: (target: PullTarget, login: string) => Promise<Permission>;
+    /**
+     * The newest activity on a branch of the PR's repository, for who pushed an automatic verify
+     * run's head (NIC-1987). Throws when it can't be read. Without it, no automatic run starts.
+     */
+    latestActivity?: (target: PullTarget, branch: string) => Promise<BranchActivity | undefined>;
     /** The PR's review threads, through GraphQL, to follow resolved ones. */
     threads: ReviewThreadReader;
     /**

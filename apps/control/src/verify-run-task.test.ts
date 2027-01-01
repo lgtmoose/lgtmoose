@@ -6,6 +6,7 @@ import { headKeys } from "@lgtmoose/pipeline";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readCommand } from "./env.js";
 import type { ControlDeps, VerifyVariableSources } from "./ports.js";
+import { automaticRequestKey } from "./verify-auto.js";
 import { verifyRunUrls, verifySetupUrls } from "./presign.js";
 import type { SpendStore } from "./spend.js";
 import type { VerifyCompute } from "./verify-compute.js";
@@ -276,6 +277,7 @@ const ROW: VerifyRunRow = {
   setup: SETUP,
   status: "queued",
   blocking: false,
+  requestKey: "900",
   installationId: 7,
 };
 
@@ -848,6 +850,129 @@ describe("prepareVerifyRun: settings and secret variables beside the environment
     await expect(moved.prepared).resolves.toMatchObject({ run: true });
     expect(input(moved.objects).env).toEqual({ FLAG: "on" });
   });
+});
+
+describe("prepareVerifyRun: an automatic run is checked again (NIC-1987)", () => {
+  const AUTO: VerifyRunRow = { ...ROW, requestKey: automaticRequestKey(HEAD) };
+  const compute: VerifyCompute = { hourlyUsd: async () => 0.6, taskTimes: async () => undefined };
+  const job = { verifyRunId: ID, installationId: 7 };
+  const QUALIFIES = {
+    reader: {
+      pull: async () => ({
+        state: "open",
+        draft: false,
+        fromFork: false,
+        headSha: HEAD,
+        headRef: "feature",
+        author: "dev",
+        authorType: "human",
+      }),
+    },
+    permission: async () => "write",
+    latestActivity: async () => ({
+      ref: "refs/heads/feature",
+      type: "push",
+      after: HEAD,
+      actor: { login: "dev", type: "User" },
+    }),
+  };
+
+  async function prepare(row: VerifyRunRow, github: object, objects = new Map<string, string>()) {
+    objects.set(headKeys("acme/web", 12, HEAD).verifyPlan, PLAN);
+    const f = fakeDeps(objects);
+    const given = f.deps.github;
+    let asked = 0;
+    const deps = {
+      ...f.deps,
+      github: async (id: number) => {
+        asked += 1;
+        return { ...(await given(id)), ...github };
+      },
+    };
+    const runs = fakeStore(row);
+    const ledger = fakeSpend(true);
+    const prepared = await prepareVerifyRun(
+      { ...deps, spend: ledger.spend, verifyCompute: compute, verifyRuns: runs.store },
+      job,
+    );
+    return { ...f, runs, ledger, prepared, asked };
+  }
+
+  it("prepares one that still qualifies", async () => {
+    const p = await prepare(AUTO, QUALIFIES);
+    expect(p.prepared).toMatchObject({ run: true });
+    expect(p.runs.settled).toEqual([]);
+  });
+
+  it.each([
+    [
+      "its head moved",
+      {
+        ...QUALIFIES,
+        reader: { pull: async () => ({ ...(await QUALIFIES.reader.pull()), headSha: "a" }) },
+      },
+      "head_moved",
+    ],
+    [
+      "the base repository isn't named",
+      {
+        ...QUALIFIES,
+        reader: {
+          pull: async () => ({ ...(await QUALIFIES.reader.pull()), fromFork: undefined }),
+        },
+      },
+      "not_same_repository",
+    ],
+    [
+      "the author's access is gone",
+      { ...QUALIFIES, permission: async () => "read" },
+      "author_without_write_access",
+    ],
+    [
+      "access can't be read",
+      { ...QUALIFIES, permission: undefined },
+      "author_without_write_access",
+    ],
+    ["activity can't be read", { ...QUALIFIES, latestActivity: undefined }, "pusher_unread"],
+    ["nothing of GitHub can be read", {}, "pull_unread"],
+  ])("blocks it with no comment, clone or secret read when %s", async (_, github, reason) => {
+    const p = await prepare(AUTO, github);
+    expect(p.prepared).toEqual({ run: false });
+    expect(p.runs.settled).toEqual([
+      { status: "blocked", reason: `automatic run not started (${reason})` },
+    ]);
+    expect(p.comments).toEqual([]);
+    expect(p.cloned).toEqual([]);
+    expect(p.secretsRead).toEqual([]);
+  });
+
+  it("leaves no input or reservation of an earlier attempt when a retry is blocked", async () => {
+    const { input } = verifyRunKeys(ID);
+    const objects = new Map([[input, "{}"]]);
+    const p = await prepare({ ...AUTO, status: "running" }, {}, objects);
+    expect(p.prepared).toEqual({ run: false });
+    expect(objects.has(input)).toBe(false);
+    expect(p.ledger.calls).toEqual([["settle", ID, 0]]);
+  });
+
+  it.each(["900", "review-5"])(
+    "asks GitHub nothing more for a command's run (%s), whatever it would answer",
+    async (requestKey) => {
+      const never = () => {
+        throw new Error("read for a command's run");
+      };
+      const p = await prepare(
+        { ...ROW, requestKey },
+        { reader: { pull: never }, permission: never, latestActivity: never },
+      );
+      expect(p.prepared).toMatchObject({ run: true });
+      expect(p.runs.settled).toEqual([]);
+      // Once, for the clone's token.
+      expect(p.asked).toBe(1);
+      expect(p.ledger.calls.map(([call]) => call)).toEqual(["reserve"]);
+      expect(p.deleted).toEqual([]);
+    },
+  );
 });
 
 describe("a retried prepare whose secret read fails for a moment (NIC-1411)", () => {
