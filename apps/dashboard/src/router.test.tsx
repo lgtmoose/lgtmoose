@@ -699,6 +699,36 @@ describe("a change's message on the contributors page", () => {
     expect(await screen.findByText(/findings ack <id> fixed --org acme`/)).toBeTruthy();
   });
 
+  it.each([
+    ["/findings?repo=acme%2Fapi.js&q=a+b", "/findings?repo=acme%2Fapi.js&q=a+b"],
+    ["/#/findings?repo=acme/api", "/findings?repo=acme/api"],
+  ])("signs in back to %s (NIC-2716)", async (opened, returned) => {
+    window.history.replaceState(null, "", opened);
+    stubApi({ "GET /api/me": { status: 401 } });
+    start();
+    const link = await screen.findByRole("link", { name: "Sign in with GitHub" });
+    expect(
+      new URL(link.getAttribute("href") ?? "", "https://d.example").searchParams.get("next"),
+    ).toBe(returned);
+  });
+
+  it("signs in back to the page a session ended on, with the filters it has now (NIC-2716)", async () => {
+    window.history.replaceState(null, "", "/runs");
+    const me = { status: 200, body: { login: "dev", orgs: ["acme"], ownerOrgs: [] } };
+    const answers: Parameters<typeof stubApi>[0] = {
+      "GET /api/me": me,
+      "GET /api/runs": { body: { runs: [] } },
+    };
+    stubApi(answers);
+    start();
+    await screen.findByRole("heading", { name: "Review runs" });
+    stubApi({ "GET /api/me": { status: 401 } });
+    window.history.replaceState(null, "", "/runs?outcome=approve");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    const link = await screen.findByRole("link", { name: "Sign in with GitHub" });
+    expect(link.getAttribute("href")).toBe("/api/auth/login?next=%2Fruns%3Foutcome%3Dapprove");
+  });
+
   it("keeps OAuth next continuity on /welcome when signed out and renders Welcome in multiTenant mode", async () => {
     window.history.replaceState(null, "", "/welcome");
     stubApi({ "GET /api/me": { status: 401 } });

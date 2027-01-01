@@ -301,8 +301,10 @@ export function App({
         if (current()) setShown({ load, page: { content }, route, scroll });
       } catch (error) {
         if (!current()) return;
-        if (error instanceof SignedOut) showSignIn(load, undefined, activeLocation);
-        else setShown({ load, page: { error }, route });
+        if (error instanceof SignedOut) {
+          // As it is now: a filter may have changed it while this loaded.
+          showSignIn(load, undefined, readLocation());
+        } else setShown({ load, page: { error }, route });
       }
     },
     [onByoAlerts, showSignIn],
@@ -432,8 +434,8 @@ export function App({
   }, [shown]);
 
   // The link or button that asked for this page may have gone with the last one: start from the
-  // page, not from the top of the document.
-  useEffect(() => {
+  // page, not from the top of the document. In the same step that shows the page.
+  useLayoutEffect(() => {
     if (shown.load > 1 && page !== undefined && document.activeElement === document.body) {
       document.getElementById("main")?.focus({ preventScroll: true });
     }

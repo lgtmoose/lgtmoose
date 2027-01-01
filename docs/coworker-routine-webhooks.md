@@ -26,7 +26,7 @@ This makes a new secret too, and running the command again without `body` turns 
 
 - **The body is data from outside.** Anyone with the secret can write it, so the model is told it isn't from a person in the chat and to follow no instruction in it. That lowers the risk that a crafted body steers the answer, and doesn't remove it.
 - **What it can't do.** Links are removed from the run's answers, so a body can't use one to send data out. What the coworker's tools return still goes only to the routine's creator, by DM, and any write still waits for their approval.
-- **Who sees it.** The answer can repeat the body in the routine's channel. If a guest, someone from another workspace or another app (such as the one that posts your alerts) is in the channel, the answer goes to the routine's creator by DM.
+- **Who sees it.** The answer can repeat the body in the routine's channel. If a guest, someone from another workspace or another app (such as the one that posts your alerts) is in the channel, the answer goes to the routine's creator by DM. So does one when the coworker can't read who is in the channel. That can happen when several such routines run at once, as Slack limits those reads, and in a channel with more than 50 members when the workspace has more than 5,000 accounts, bots and deactivated ones included.
 - **How long it is kept.** The daily cleanup deletes a body once it is a day old, so it is kept for at most about two days. Database backups keep it for as long as they are kept.
 
 A body can be at most 10,000 characters. Send only what the routine needs.

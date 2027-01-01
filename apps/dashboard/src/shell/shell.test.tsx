@@ -221,8 +221,16 @@ describe("around a page", () => {
     status = 200;
     const retry = screen.getByRole("button", { name: "Try again" });
     retry.focus();
+    // Where the keyboard is as the page appears, before anything React does after that.
+    let focused: Element | null | undefined;
+    const observer = new MutationObserver(() => {
+      if (screen.queryByText("acme/api") !== null) focused ??= document.activeElement;
+    });
+    observer.observe(main, { childList: true, subtree: true });
     fireEvent.click(retry);
     expect(await screen.findByText("acme/api")).toBeTruthy();
+    observer.disconnect();
+    expect(focused).toBe(main);
     expect(screen.queryByRole("alert")).toBeNull();
     // The button is gone: the keyboard goes on from the page.
     expect(document.activeElement).toBe(main);

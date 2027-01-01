@@ -73,3 +73,10 @@ export const DASHBOARD_LIST_LIMITS = {
   prFindings: 200,
   prRuns: 50,
 } as const;
+
+/**
+ * The longest address sign-in returns to (NIC-2716). The sign-in cookie holds it, and browsers drop
+ * a cookie over 4 KB. The dashboard sends no longer one: encoded in the sign-in link, each
+ * character can become three, and CloudFront refuses an address over 8,192 bytes.
+ */
+export const MAX_RETURN_LENGTH = 2000;
