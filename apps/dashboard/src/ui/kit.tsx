@@ -13,6 +13,8 @@ import {
   type RefAttributes,
 } from "react";
 
+import { usePage } from "../page.js";
+
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "danger";
   size?: "sm" | "md";
@@ -78,7 +80,10 @@ function Check(): ReactNode {
   );
 }
 
-/** A choice of `options` ({value, label}); `value` undefined shows the placeholder. */
+/**
+ * A choice of `options` ({value, label}); `value` undefined shows the placeholder. Its list is drawn
+ * outside the page, where hiding the section of Settings it's in doesn't hide it.
+ */
 export function Select({
   value,
   options,
@@ -94,8 +99,11 @@ export function Select({
   disabled?: boolean;
   label: string;
 }): ReactNode {
+  const { section } = usePage();
   return (
     <RadixSelect.Root
+      // A new one as the section changes, such as with Back: one left open would stay up, and act.
+      key={section}
       // Always controlled: "" shows the placeholder, so a reset to no value clears the field.
       value={value ?? ""}
       onValueChange={onChange}

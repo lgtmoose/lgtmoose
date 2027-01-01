@@ -149,7 +149,7 @@ The **Settings** page lists the [runtime settings](commands.md#runtime-settings-
 | Ignored overrides (`ignored`)                          | For owners, when there are any: see below                                                                        |
 | Other (`other`)                                        | Settings the page doesn't know by name, such as ones added after it was built                                    |
 
-A section with nothing in it isn't listed. What you've typed but not saved stays as you move between sections, and a dot marks each section that has some. Leaving Settings, switching organization and **Unset** under **Ignored overrides** drop it. When a change you asked for in one section is refused after you've gone to another, the page says so there.
+A section with nothing in it isn't listed. What you've typed but not saved stays as you move between sections, and a dot marks each section that has some. Whatever loads the page again drops it: leaving Settings, switching organization, choosing **Settings** again while its address is plain `/settings`, **Unset** under **Ignored overrides**, and **Reset to file** under **Stored overrides** (see below). When a change you asked for in one section is refused after you've gone to another, the page says so there.
 
 **Search settings**, above the sections, looks in all of them as you type: in the settings' names, keys and help, and in the cards' titles, help and fields. What matches shows under its section's name, to read or change there. The prices, and each card that isn't a list of settings, such as model keys, are found as a whole. It doesn't look in values. Emptying it, or Escape, shows the section you were in.
 
