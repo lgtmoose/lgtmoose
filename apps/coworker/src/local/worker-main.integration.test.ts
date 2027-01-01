@@ -11,7 +11,7 @@ import { createRoutineStore } from "../routines/index.js";
 import type * as Turn from "../turn/index.js";
 import { wakeWorker } from "../turn/index.js";
 import { listenForWakes, notifyWake } from "./wake.js";
-import { MINUTE_MS } from "./worker-loop.js";
+import { MINUTE_MS, REACHABLE_MS } from "./worker-loop.js";
 import { startWorkerService, type WorkerService } from "./worker-main.js";
 
 // The service's real wake-ups, counted.
@@ -144,6 +144,13 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
         expect.objectContaining({ skipped: 1 }),
       );
     });
+
+    // A minute after Slack's last answer, a wake-up under way starts nothing more.
+    const [deps] = vi.mocked(wakeWorker).mock.lastCall ?? [];
+    expect(deps?.remainingMs()).toBeGreaterThan(0);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + REACHABLE_MS);
+    expect(deps?.remainingMs()).toBe(0);
+    clock.mockRestore();
 
     await service.stop();
     service = undefined;

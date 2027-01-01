@@ -119,13 +119,17 @@ export async function startWorkerService(
   );
   const loop = startWorkerLoop({
     wake: async () => {
-      if (!(await reachable())) return "again";
+      if (!(await reachable.check())) return "again";
       const deadline = Date.now() + Math.max(WAKE_BUDGET_MS, settings.caps.maxMs + FINISH_MS);
       // A wake-up short of time asks for another here, not on a queue.
       const deps = deployedWakeDeps(
         runtime,
         { sendWake: async () => loop.kick() },
-        { getRemainingTimeInMillis: () => deadline - Date.now(), stopping: () => stopping },
+        {
+          getRemainingTimeInMillis: () => deadline - Date.now(),
+          // After a long turn, a fresh wake-up starts the rest: it asks whether Slack answers first.
+          stopping: () => stopping || !reachable.answeredLately(),
+        },
       );
       return wakeWorker(deps);
     },
@@ -148,7 +152,7 @@ export async function startWorkerService(
       ...base,
       slackCall: (token) => createSlackCall({ token, timeoutMs: 10_000 }),
     }),
-    routines: async () => ((await reachable()) ? runRoutines() : undefined),
+    routines: async () => ((await reachable.check()) ? runRoutines() : undefined),
   });
   // Turns queued while the worker was down run now.
   loop.kick();

@@ -21,12 +21,19 @@ export const MAX_WAKES = TURN_QUEUE_OPTIONS.maxRunningPerWorkspace + 2;
 /** How long Slack counts as reachable after it answered. */
 export const REACHABLE_MS = 60_000;
 
+export interface Reachable {
+  /** Whether Slack answers: asked now, unless it answered lately. */
+  check(): Promise<boolean>;
+  /** Whether Slack answered within the last `REACHABLE_MS`, by the wall clock. */
+  answeredLately(): boolean;
+}
+
 /**
- * Whether the host's network is up (NIC-2698): `ask` calls Slack, unless it answered within the last
- * `REACHABLE_MS` by the wall clock, and is true when Slack gave any answer. After a power cut, a wake
- * from sleep or an outage, work waits for this: each try of it would fail, and a turn has three.
+ * Whether the host's network is up (NIC-2698): `ask` calls Slack, and is true when Slack gave any
+ * answer. After a power cut, a wake from sleep or an outage, work waits for this: each try of it
+ * would fail, and a turn has three.
  */
-export function createReachable(ask: () => Promise<boolean>): () => Promise<boolean> {
+export function createReachable(ask: () => Promise<boolean>): Reachable {
   let answeredAt = -Infinity;
   let asking: Promise<boolean> | undefined;
   let isDown = false;
@@ -39,11 +46,17 @@ export function createReachable(ask: () => Promise<boolean>): () => Promise<bool
     isDown = !isUp;
     return isUp;
   };
-  return async () => {
+  const answeredLately = () => {
     const age = Date.now() - answeredAt;
-    if (age >= 0 && age < REACHABLE_MS) return true;
-    asking ??= askOnce().finally(() => (asking = undefined));
-    return asking;
+    return age >= 0 && age < REACHABLE_MS;
+  };
+  return {
+    answeredLately,
+    async check() {
+      if (answeredLately()) return true;
+      asking ??= askOnce().finally(() => (asking = undefined));
+      return asking;
+    },
   };
 }
 

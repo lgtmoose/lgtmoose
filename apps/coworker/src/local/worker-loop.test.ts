@@ -42,17 +42,20 @@ describe("whether Slack can be reached (NIC-2698)", () => {
     let isUp = false;
     const ask = vi.fn(async () => isUp);
     const reachable = createReachable(ask);
-    expect(await Promise.all([reachable(), reachable()])).toEqual([false, false]);
+    expect(reachable.answeredLately()).toBe(false);
+    expect(await Promise.all([reachable.check(), reachable.check()])).toEqual([false, false]);
     expect(ask).toHaveBeenCalledTimes(1);
-    expect(await reachable()).toBe(false);
+    expect(await reachable.check()).toBe(false);
     isUp = true;
-    expect(await reachable()).toBe(true);
-    expect(await reachable()).toBe(true);
+    expect(await reachable.check()).toBe(true);
+    expect(await reachable.check()).toBe(true);
     expect(ask).toHaveBeenCalledTimes(3);
     // The computer slept: no timer ran, but the clock moved on.
+    expect(reachable.answeredLately()).toBe(true);
     isUp = false;
     vi.setSystemTime(Date.now() + REACHABLE_MS);
-    expect(await reachable()).toBe(false);
+    expect(reachable.answeredLately()).toBe(false);
+    expect(await reachable.check()).toBe(false);
     expect(log.mock.calls.flat()).toEqual([
       "coworker: Slack can't be reached; work waits",
       "coworker: Slack answers again",
