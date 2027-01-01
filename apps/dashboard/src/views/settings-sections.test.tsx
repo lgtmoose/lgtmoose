@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { fakeControls, renderSettings, stubApi, stubRadixDom } from "../testing.js";
+import { fakeControls, openMenu, renderSettings, stubApi, stubRadixDom } from "../testing.js";
 import type { ByoCredentialsState, OrgSettingsState, Setting } from "../types.js";
 import { loadSettings, SettingsPage, type SettingsData } from "./settings.js";
 
@@ -177,6 +177,37 @@ describe("the Settings page's sections", () => {
     fireEvent.click(link("Spend"));
     expect(controls.navigations).toHaveLength(1);
     expect(document.activeElement).toBe(screen.getByRole("region", { name: "Spend" }));
+  });
+});
+
+describe("a list left open in a section", () => {
+  it("closes as another one shows, with nothing chosen or sent, and doesn't open again", () => {
+    const sent = stubApi({});
+    const member = {
+      id: "m2",
+      githubUserId: 2,
+      login: "bob",
+      githubRole: "member",
+      dashboardRole: "member",
+      lastSeenAt: "2026-11-01T00:00:00Z",
+      updatedAt: "2026-11-01T00:00:00Z",
+    } as const;
+    const { goTo } = renderSettings(
+      <SettingsPage {...CLOUD} org={{ ...ORG, members: [member] }} owner={true} login="ada" />,
+      "access",
+    );
+    openMenu(screen.getByRole("combobox", { name: "Dashboard role for bob" }));
+    expect(screen.getByRole("option", { name: "Owner" })).toBeTruthy();
+    // As Back does.
+    goTo("spend");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Spend" }));
+    goTo("access");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Dashboard role for bob" }).textContent).toBe(
+      "Member",
+    );
+    expect(sent).toEqual([]);
   });
 });
 
