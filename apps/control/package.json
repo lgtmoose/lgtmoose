@@ -10,6 +10,10 @@
       "types": "./dist/commands.d.ts",
       "default": "./dist/commands.js"
     },
+    "./dashboard-pages": {
+      "types": "./dist/dashboard-pages.d.ts",
+      "default": "./dist/dashboard-pages.js"
+    },
     "./local-batch-timeout": {
       "types": "./dist/local/batch-timeout.d.ts",
       "default": "./dist/local/batch-timeout.js"
