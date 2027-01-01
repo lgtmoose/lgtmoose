@@ -17,6 +17,7 @@ import {
   pendingEvidence,
   raw,
   runScenario,
+  timeRanOut,
 } from "./browser.js";
 import { RunnerInputSchema, envValuesOf } from "./input.js";
 import {
@@ -868,6 +869,15 @@ describe("cleanEvidence", () => {
     expect(evidenceDeadline(now, now + 60_000)).toBe(now + 2000);
     expect(evidenceDeadline(now, now + 1000)).toBe(now + 1000);
     expect(evidenceDeadline(now, now - 5000)).toBe(now + 500);
+  });
+
+  it("counts a step that failed a moment before the deadline as out of time", () => {
+    const deadline = 1_000_000;
+    expect(timeRanOut(deadline + 5, deadline)).toBe(true);
+    expect(timeRanOut(deadline, deadline)).toBe(true);
+    // A timer that fired a millisecond early.
+    expect(timeRanOut(deadline - 1, deadline)).toBe(true);
+    expect(timeRanOut(deadline - 1000, deadline)).toBe(false);
   });
 
   it("cuts a refused origin, cleans it later, and bounds the origins it remembers", async () => {
