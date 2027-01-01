@@ -1,6 +1,6 @@
 import { parseDeclineList, parseVerifyRunsBlock } from "@lgtmoose/config";
 import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
-import { fifoId, reviewJobGroupId } from "@lgtmoose/core";
+import { fifoId, type ReviewJob } from "@lgtmoose/core";
 import {
   DEFAULT_TENANT_ID,
   assertTenantId,
@@ -40,13 +40,18 @@ import { z } from "zod";
 import type { Db } from "./database.js";
 import { drizzleDispatchStore } from "./dispatch-aws.js";
 import type {
-  ConversationDeps,
   ConversationGitHub,
   ConversationStore,
   ReactableKind,
   StoredFinding,
 } from "./conversation.js";
-import { collaboratorPermission, collaboratorPermissionOrThrow, orgRole } from "./github-access.js";
+import {
+  collaboratorPermission,
+  collaboratorPermissionOrThrow,
+  latestBranchActivity,
+  orgRole,
+} from "./github-access.js";
+import { conversationGroupId, type VerifyAfterReviewJob } from "./verify-after-review-job.js";
 import { declineListCache } from "./author-decline.js";
 import { mergeBaseOf } from "./merge-base.js";
 import { recordFirst } from "./pull-record.js";
@@ -79,6 +84,7 @@ const pullReply = z.object({
   draft: z.boolean().optional(),
   head: z.object({
     sha: z.string(),
+    ref: z.string().optional(),
     // Null when a fork's repository was deleted.
     repo: z.object({ full_name: z.string() }).nullish(),
   }),
@@ -201,6 +207,8 @@ export function githubConversation(
         open: reply.state === "open",
         ...(reply.draft === undefined ? {} : { draft: reply.draft }),
         headRepo: reply.head.repo?.full_name ?? null,
+        ...(reply.head.ref === undefined ? {} : { headRef: reply.head.ref }),
+        ...(reply.user?.type === undefined ? {} : { authorAccountType: reply.user.type }),
         ...(reply.labels === undefined ? {} : { labels: reply.labels.map(({ name }) => name) }),
         ...(reply.updated_at === undefined ? {} : { updatedAt: reply.updated_at }),
       };
@@ -223,6 +231,7 @@ export function githubConversation(
       );
       return reply.object.sha;
     },
+    latestActivity: (repo, branch) => latestBranchActivity(client, split(repo), branch),
     mergeBase: (repo, baseSha, headSha) => mergeBaseOf(client, split(repo), baseSha, headSha),
     async namedChecksAt(repo, sha) {
       return (await repoConfigAt(client, repo, sha)).checks;
@@ -808,6 +817,67 @@ export function drizzleConversationStore(
         return held.id;
       });
     },
+    async reviewOutcome(runId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({
+            repo: pullRequests.repo,
+            prNumber: pullRequests.number,
+            installationId: pullRequests.installationId,
+            headSha: reviewRuns.headSha,
+            status: reviewRuns.status,
+            reviewsCode: reviewRuns.reviewsCode,
+            shadow: reviewRuns.shadow,
+            complete: reviewRuns.complete,
+            decision: reviewRuns.decision,
+            blocking: reviewRuns.decisionBlocking,
+            holds: reviewRuns.decisionHolds,
+          })
+          .from(reviewRuns)
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(pullRequests.tenantId, tenantId),
+              eq(reviewRuns.id, runId),
+            ),
+          );
+        if (row === undefined) return undefined;
+        const { installationId, decision, blocking, ...rest } = row;
+        return {
+          ...rest,
+          reviewsCode: row.reviewsCode === true,
+          complete: row.complete === true,
+          holds: row.holds ?? [],
+          ...(installationId === null ? {} : { installationId }),
+          ...(decision === null ? {} : { decision }),
+          ...(blocking === null ? {} : { blocking }),
+        };
+      });
+    },
+    async verifiedApps(repo, number, headSha, requestKey) {
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({
+            app: verifyRuns.app,
+            key: verifyRuns.requestKey,
+            status: verifyRuns.status,
+          })
+          .from(verifyRuns)
+          .where(
+            and(
+              eq(verifyRuns.tenantId, tenantId),
+              eq(verifyRuns.repo, lower(repo)),
+              eq(verifyRuns.prNumber, number),
+              eq(verifyRuns.headSha, headSha),
+            ),
+          );
+        const own = new Set(rows.flatMap((row) => (row.key === requestKey ? [row.app] : [])));
+        return new Set(
+          rows.flatMap((row) => (row.status === "blocked" || own.has(row.app) ? [] : [row.app])),
+        );
+      });
+    },
     async releaseHandleHint(repo, number, claimant) {
       // Only the claim this store made for this claimant, still unposted: never one another
       // comment, or a later attempt of the same one, has taken since.
@@ -907,14 +977,14 @@ export function drizzleConversationStore(
 export function sqsJobQueue(
   client: Pick<SQSClient, "send">,
   queueUrl: string,
-): ConversationDeps["queue"] {
+): { send(job: ReviewJob | VerifyAfterReviewJob): Promise<void> } {
   return {
     async send(job) {
       await client.send(
         new SendMessageCommand({
           QueueUrl: queueUrl,
           MessageBody: JSON.stringify(job),
-          MessageGroupId: fifoId(reviewJobGroupId(job)),
+          MessageGroupId: fifoId(conversationGroupId(job)),
           MessageDeduplicationId: fifoId(job.deliveryId),
         }),
       );

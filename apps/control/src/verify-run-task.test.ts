@@ -865,7 +865,7 @@ describe("prepareVerifyRun: an automatic run is checked again (NIC-1987)", () =>
         headSha: HEAD,
         headRef: "feature",
         author: "dev",
-        authorType: "human",
+        authorAccountType: "User",
       }),
     },
     permission: async () => "write",
@@ -924,7 +924,21 @@ describe("prepareVerifyRun: an automatic run is checked again (NIC-1987)", () =>
       "its author is a bot",
       {
         ...QUALIFIES,
-        reader: { pull: async () => ({ ...(await QUALIFIES.reader.pull()), authorType: "bot" }) },
+        reader: {
+          pull: async () => ({ ...(await QUALIFIES.reader.pull()), authorAccountType: "Bot" }),
+        },
+      },
+      "author_not_a_person",
+    ],
+    [
+      "GitHub doesn't say what its author is",
+      {
+        ...QUALIFIES,
+        reader: {
+          pull: async () => {
+            return { ...(await QUALIFIES.reader.pull()), authorAccountType: undefined };
+          },
+        },
       },
       "author_not_a_person",
     ],
@@ -967,6 +981,30 @@ describe("prepareVerifyRun: an automatic run is checked again (NIC-1987)", () =>
     expect(p.comments).toEqual([]);
     expect(p.cloned).toEqual([]);
     expect(p.secretsRead).toEqual([]);
+  });
+
+  it("posts no comment either when it qualifies but can't run, and a command's run still does", async () => {
+    const none = async (row: VerifyRunRow) => {
+      const f = fakeDeps(new Map<string, string>());
+      const deps = {
+        ...f.deps,
+        github: async (id: number) => ({ ...(await f.deps.github(id)), ...QUALIFIES }),
+      };
+      const runs = fakeStore(row);
+      await prepareVerifyRun(
+        { ...deps, verifyCompute: compute, verifyRuns: runs.store } as unknown as Parameters<
+          typeof prepareVerifyRun
+        >[0],
+        job,
+      );
+      return { settled: runs.settled, comments: f.comments };
+    };
+    const automatic = await none(AUTO);
+    const commanded = await none({ ...ROW, requestKey: "900" });
+    expect(automatic.settled).toEqual(commanded.settled);
+    expect(automatic.settled).toMatchObject([{ status: "blocked" }]);
+    expect(automatic.comments).toEqual([]);
+    expect(commanded.comments).toHaveLength(1);
   });
 
   it("leaves no input or reservation of an earlier attempt when a retry is blocked", async () => {

@@ -49,7 +49,8 @@ import {
 } from "./verify-plan.js";
 import { answerFinding, type AnswerDeps } from "./dashboard-findings.js";
 import { verifyFingerprint } from "./verify-findings.js";
-import { verifyRunCommand, type VerifyRunRecord } from "./verify-run.js";
+import type { BranchActivity } from "./github-access.js";
+import { verifyRunCommand, type VerifyRunRecord, type VerifyRunRequest } from "./verify-run.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
 import { relinkFindings, type CommentLink, type UnlinkedFinding } from "./relink.js";
@@ -140,6 +141,12 @@ export interface PullInfo {
    * fork, so `verify` never runs one.
    */
   headRepo?: string | null;
+  /**
+   * The head's branch, and the author's account type as GitHub gave it, such as `User` (NIC-1987):
+   * what a verify run that nobody asked for is checked by. Left out, it gets none.
+   */
+  headRef?: string;
+  authorAccountType?: string;
   /** Its labels, and when GitHub last changed it (NIC-2114). Left out by older fakes. */
   labels?: readonly string[];
   updatedAt?: string;
@@ -203,6 +210,11 @@ export interface ConversationGitHub {
    * the base branch, and the default branch for `branches`. Optional: without it, `verify` can't be accepted.
    */
   verifyRunsBlockAt?(repo: string, sha: string): Promise<VerifyRunsBlock | undefined>;
+  /**
+   * The newest activity on a branch, which names who pushed its head (`latestBranchActivity`,
+   * NIC-1987). Throws when it can't be read. Optional: without it, no automatic verify run starts.
+   */
+  latestActivity?(repo: string, branch: string): Promise<BranchActivity | undefined>;
   /** The files the PR changes: each one's path at head, and its path before for a rename. */
   files(repo: string, number: number): Promise<ChangedFile[]>;
   /**
@@ -418,6 +430,39 @@ export interface ConversationStore {
    * without it, `verify` can't be accepted.
    */
   recordVerifyRun?(run: VerifyRunRecord): Promise<string>;
+  /**
+   * What a review run found and on which pull request, for the verify run that may follow a clean
+   * one (NIC-1987); undefined when this tenant has no such run.
+   */
+  reviewOutcome?(runId: string): Promise<ReviewOutcome | undefined>;
+  /**
+   * The apps with a verify run at this head that wasn't blocked, leaving out any that has one
+   * under `requestKey`, so a redelivered job finds its own again (NIC-1987).
+   */
+  verifiedApps?(
+    repo: string,
+    number: number,
+    headSha: string,
+    requestKey: string,
+  ): Promise<ReadonlySet<string>>;
+}
+
+/** A review run as the database has it (`review_runs`, with its pull request). */
+export interface ReviewOutcome {
+  repo: string;
+  prNumber: number;
+  /** The installation the pull request's row records. */
+  installationId?: number;
+  headSha: string;
+  status: string;
+  reviewsCode: boolean;
+  shadow: boolean;
+  complete: boolean;
+  /** `approve`, `request_changes`, `comment` or `skipped`; undefined when it made none. */
+  decision?: string;
+  /** Open blocking findings it counted; undefined when not kept. */
+  blocking?: number;
+  holds: readonly string[];
 }
 
 export interface ConversationDeps {
@@ -505,6 +550,8 @@ export type ConversationResult =
   | { action: "unlinked"; replied: boolean }
   /** The PR's author resolved a finding's thread: marked fixed, for a recheck (NIC-2273). */
   | { action: "claimed"; findingId: string }
+  /** A clean review's verify run that nobody asked for (NIC-1987), or why there's none. */
+  | { action: "verify_after_review"; started: boolean; reason?: string }
   /** A "Re-run" (NIC-2114): the PRs a run was asked for, and why the others got none. */
   | { action: "rerun"; started: number[]; notes: string[] }
   | { action: "deferred"; reason: string }
@@ -1759,20 +1806,30 @@ const helpOptions = (deps: ConversationDeps) => ({ verifyRuns: deps.verifyRuns !
  * verify run, and which apps' runs start.
  */
 function verifyRun(context: Context, app: string | undefined): Promise<Outcome> {
-  const { deps, github, job } = context;
-  const { store } = deps;
-  const tip = github.branchTip?.bind(github);
-  const record = store.recordVerifyRun?.bind(store);
-  const startRun = deps.startVerifyRun?.bind(deps);
   return verifyRunCommand({
-    policy: deps.verifyRuns,
-    repo: job.repo,
-    prNumber: job.prNumber,
+    ...verifyRunInputs(context.deps, context.github, context.job),
     requester: context.comment.author,
     requestKey: context.sourceKey,
     ...(app === undefined ? {} : { app }),
     pull: context.pull,
     hasWrite: () => hasWrite(context),
+  });
+}
+
+/** What `verifyRunCommand` reads and writes with, whoever or whatever asks for the run. */
+export function verifyRunInputs(
+  deps: Pick<ConversationDeps, "store" | "startVerifyRun" | "verifyRuns" | "log">,
+  github: ConversationGitHub,
+  job: Pick<ReviewJob, "repo" | "prNumber" | "installationId" | "tenantId">,
+): Omit<VerifyRunRequest, "requester" | "requestKey" | "app" | "pull" | "hasWrite"> {
+  const { store } = deps;
+  const tip = github.branchTip?.bind(github);
+  const record = store.recordVerifyRun?.bind(store);
+  const startRun = deps.startVerifyRun?.bind(deps);
+  return {
+    policy: deps.verifyRuns,
+    repo: job.repo,
+    prNumber: job.prNumber,
     ...(tip === undefined ? {} : { branchTip: (branch: string) => tip(job.repo, branch) }),
     ...(github.verifyRunsBlockAt === undefined
       ? {}
@@ -1800,7 +1857,7 @@ function verifyRun(context: Context, app: string | undefined): Promise<Outcome> 
             }),
         }),
     log: (message, fields) => deps.log(message, fields),
-  });
+  };
 }
 
 async function run(context: Context, command: Command): Promise<Outcome> {

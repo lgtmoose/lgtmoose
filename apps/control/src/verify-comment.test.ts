@@ -12,6 +12,7 @@ const RUN = {
   headSha: "c".repeat(40),
   app: "",
   blocking: false,
+  requestKey: "900",
 };
 const SECRET = "sk_test_value_from_the_environment";
 
@@ -51,6 +52,14 @@ describe("verifyRunComment", () => {
     expect(body).toContain("| 1 | 1 | 1 |");
     expect(body).toContain("- `cart-total`");
     expect(body).toContain("- `login`: `host_refused`");
+  });
+
+  it("says when it started by itself, and only then", () => {
+    const outcome = { status: "passed" as const, result: result([ran("home", "pass")]) };
+    const line = "It started by itself after a clean review (`verify.trigger: after_review`).";
+    const automatic = { ...RUN, requestKey: `auto-${RUN.headSha}` };
+    expect(verifyRunComment(automatic, outcome)).toContain(line);
+    expect(verifyRunComment(RUN, outcome)).not.toContain("started by itself");
   });
 
   it("never shows a title, a message, a step or the page's errors", () => {

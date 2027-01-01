@@ -23,6 +23,11 @@ import {
   verifyRunJobSchema,
   type ReviewQueue,
 } from "./verify-run-task.js";
+import {
+  queueVerifyAfterReview,
+  type ReviewedClean,
+  type VerifyAfterReviewJob,
+} from "./verify-after-review-job.js";
 
 export { PREPARE_FAILED };
 export const VERIFY_FAILED = "Lgtmoose.VerifyFailed";
@@ -66,6 +71,11 @@ export interface StepDeps extends ControlDeps {
    * NIC-1616, NIC-2105). Left out, it doesn't: the next review counts its findings.
    */
   reviewQueue?: ReviewQueue;
+  /**
+   * The same queue, where a clean review asks for a verify run (NIC-1987). Left out unless the
+   * deployment sets `verify.allowAfterReview`: then post asks for none.
+   */
+  verifyAfterReviewQueue?: { send(job: VerifyAfterReviewJob): Promise<void> };
 }
 
 /** What `confirmedStatus` says when every check failed. */
@@ -331,6 +341,7 @@ export async function runCommand(
     }
     case "post": {
       let failure: unknown;
+      let verifyAfter: ReviewedClean | undefined;
       // Counted first, before anything that could fail: the last attempt knows it's the last.
       const counted = await countAttempt(deps, command.runId).catch((error: unknown) => {
         deps.log("post attempt not counted", { executionArn, error: causeOf(error) });
@@ -339,9 +350,9 @@ export async function runCommand(
       try {
         const running = async () => (await deps.executionStatus(executionArn)) === "RUNNING";
         const bootstrap = (await deps.bootstrap?.store.get(command.runId)) !== undefined;
-        await withHeartbeat(deps, executionArn, command.taskToken, async () =>
+        const posted = await withHeartbeat(deps, executionArn, command.taskToken, async () =>
           bootstrap
-            ? postBootstrap(deps, command.runId)
+            ? postBootstrap(deps, command.runId).then(() => undefined)
             : post(deps, command.runId, {
                 running,
                 attempt: {
@@ -355,6 +366,7 @@ export async function runCommand(
                 executionStatus: (arn) => deps.executionStatus(arn),
               }),
         );
+        verifyAfter = posted?.verifyAfter;
       } catch (error) {
         if (error instanceof StepAbandoned) return gaveUp(deps, executionArn);
         failure = error;
@@ -377,6 +389,16 @@ export async function runCommand(
           await endCheckRun(deps, { runId: stopped }, "stopped", posted);
         },
       );
+      // Last, with the review out and the step reported, so this neither fails nor delays it.
+      const queue = deps.verifyAfterReviewQueue;
+      if (verifyAfter !== undefined && queue !== undefined) {
+        await queueVerifyAfterReview(
+          { queue, log: (message, fields) => deps.log(message, fields) },
+          command.runId,
+          verifyAfter,
+          tenantId,
+        );
+      }
       return;
     }
     case "verify": {

@@ -10,6 +10,7 @@ import { AssetManifestArtifact } from "aws-cdk-lib/cx-api";
 import {
   VERIFY_RUNS_DEPLOY_LIMITS,
   egressAllowlist,
+  VERIFY_AFTER_REVIEW_ENV,
   VERIFY_IMAGES_ENV,
   VERIFY_RUNS_ENV,
   VERIFY_RUNS_ENV_MAX_BYTES,
@@ -238,6 +239,28 @@ function dashboardEnv(templates: Templates): Record<string, unknown> {
     (fn.Properties?.Environment as { Variables: Record<string, unknown> } | undefined)?.Variables ??
     {}
   );
+}
+
+/** The one state machine in the Workflow stack whose logical ID starts so. */
+function stateMachine(templates: Templates, prefix: string): Resources[string] {
+  const found = Object.entries(templates["Lgtmoose-Workflow"]?.Resources ?? {}).filter(
+    ([id, { Type }]) => Type === "AWS::StepFunctions::StateMachine" && id.startsWith(prefix),
+  );
+  const [[, resource] = []] = found;
+  if (found.length !== 1 || resource === undefined) {
+    throw new Error(`expected one state machine, found ${found.length}`);
+  }
+  return resource;
+}
+
+/** The steps of a state machine given the job queue, and its URL, as the definition has it. */
+function queueSteps(machine: Resources[string]): [string, unknown][] {
+  return Object.entries(definitionOf(machine).States).flatMap(([step, state]) => {
+    const urls = [
+      ...JSON.stringify(state).matchAll(/"Name":"JOB_QUEUE_URL","Value":("[^"]*")/g),
+    ].map(([, url]) => url);
+    return urls.map((url): [string, unknown] => [step, url]);
+  });
 }
 
 function conversationEnv(templates: Templates): Record<string, unknown> {
@@ -1409,6 +1432,34 @@ describe("verify runs in the stacks", () => {
     expect(conversationEnv(off)).not.toHaveProperty(VERIFY_RUNS_ENV);
     expect(controlEnv(off)).not.toHaveProperty(VERIFY_RUNS_ENV);
     expect(dashboardEnv(off)).not.toHaveProperty(VERIFY_RUNS_ENV);
+  });
+
+  it("allowAfterReview: only its two variables are added, and no permission or resource (NIC-1987)", () => {
+    const explicitlyOff = synth(
+      parseDeployConfig({ ...base, verify: { ...verify, allowAfterReview: false } }),
+    );
+    expect(text(explicitlyOff)).toBe(text(on));
+    const allowed = synth(
+      parseDeployConfig({ ...base, verify: { ...verify, allowAfterReview: true } }),
+    );
+    expect(conversationEnv(allowed)).toEqual({
+      ...conversationEnv(on),
+      [VERIFY_AFTER_REVIEW_ENV]: "true",
+    });
+    expect(queueSteps(stateMachine(on, "Review"))).toEqual([]);
+    const [[step, url] = [], ...others] = queueSteps(stateMachine(allowed, "Review"));
+    expect([step, others]).toEqual(["Post", []]);
+    // The queue the verify workflow's finish steps have, which the control task role may send to.
+    const finish = queueSteps(stateMachine(on, "VerifyWorkflow"));
+    expect(finish.length).toBeGreaterThan(0);
+    for (const [, finishUrl] of finish) expect(finishUrl).toBe(url);
+    const definition = (templates: Templates) =>
+      JSON.stringify(stateMachine(templates, "Review").Properties?.DefinitionString);
+    const without = text(allowed)
+      .replace(`,${JSON.stringify(VERIFY_AFTER_REVIEW_ENV)}:"true"`, "")
+      .replace(definition(allowed), () => definition(on));
+    // As objects: one of a stack's exports is made earlier, so its outputs are in another order.
+    expect(JSON.parse(without)).toEqual(JSON.parse(text(on)));
   });
 
   it("on: the conversation Lambda gets the policy, the control task its repositories, the runner its own resources, and nothing else changes", () => {

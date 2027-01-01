@@ -1,4 +1,5 @@
 import type { ControlDeps } from "./ports.js";
+import { isAutomaticRun } from "./verify-auto.js";
 import type { VerifyRunResult, VerifyRunRow } from "./verify-run-task.js";
 
 /**
@@ -78,7 +79,7 @@ function listed(items: readonly string[]): string[] {
 
 /** The comment's markdown. */
 export function verifyRunComment(
-  run: Pick<VerifyRunRow, "id" | "headSha" | "app" | "blocking">,
+  run: Pick<VerifyRunRow, "id" | "headSha" | "app" | "blocking" | "requestKey">,
   end: VerifyRunEnd,
   /** The App's slug, to say how to decline; left out when it can't be read. */
   slug?: string,
@@ -89,7 +90,9 @@ export function verifyRunComment(
     `<!-- lgtmoose:verify-run:${run.id} -->`,
     `### LGTMoose verify run${forApp} ${HEADING[end.status]}`,
     "",
-    `On ${run.headSha.slice(0, 7)}.`,
+    isAutomaticRun(run)
+      ? `On ${run.headSha.slice(0, 7)}. It started by itself after a clean review (\`verify.trigger: after_review\`).`
+      : `On ${run.headSha.slice(0, 7)}.`,
   ];
   if (end.reason !== undefined) lines.push("", `Why: ${end.reason}.`);
   const scenarios = end.result?.scenarios ?? [];
@@ -153,7 +156,7 @@ export async function postVerifyRunComment(
   deps: Pick<ControlDeps, "github" | "log">,
   run: Pick<
     VerifyRunRow,
-    "id" | "repo" | "prNumber" | "headSha" | "app" | "blocking" | "installationId"
+    "id" | "repo" | "prNumber" | "headSha" | "app" | "blocking" | "installationId" | "requestKey"
   >,
   end: VerifyRunEnd,
 ): Promise<void> {

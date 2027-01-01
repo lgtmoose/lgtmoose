@@ -290,6 +290,7 @@ export function githubPullReader(get: GitHubGet): PullReader {
         author: pr.user?.login ?? "ghost",
         ...(pr.user?.id === undefined ? {} : { authorId: pr.user.id }),
         ...(pr.user === null ? {} : { authorType: authorTypeOf(pr.user) }),
+        ...(pr.user?.type === undefined ? {} : { authorAccountType: pr.user.type }),
         ...(fromFork === undefined ? {} : { fromFork }),
         ...(pr.author_association === undefined ? {} : { association: pr.author_association }),
         ...(pr.base.repo === null || pr.base.repo === undefined

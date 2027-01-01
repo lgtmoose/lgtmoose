@@ -540,7 +540,8 @@ export class VerifyWorkflow extends Construct {
           resources: ["*"],
         }),
         // On the control task role, which every control task shares; only the finish steps get
-        // JOB_QUEUE_URL, to ask for a pull request's decision again (NIC-1396). The queue is
+        // JOB_QUEUE_URL, to ask for a pull request's decision again (NIC-1396), and with
+        // `verify.allowAfterReview` the review's post step (NIC-1987). The queue is
         // SQS-managed encryption, so no key grant.
         new PolicyStatement({
           effect: Effect.ALLOW,

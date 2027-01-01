@@ -511,6 +511,14 @@
               },
               "description": "Base branches whose pull requests may start a verify run, such as [main]."
             },
+            "trigger": {
+              "description": "What starts a verify run. command (the default): only @lgtmoose verify. after_review: also a clean review, once for each head and app, when the deployment sets verify.allowAfterReview. Code that perhaps no person has read then runs with the environment's credentials. Read from the tip of the base branch, and the default branch must say after_review too. The pull request's author and whoever pushed its head must be people with write access. Only the latest push is checked, so commits a bot pushed before it run too.",
+              "type": "string",
+              "enum": [
+                "command",
+                "after_review"
+              ]
+            },
             "blocking": {
               "default": false,
               "description": "true: a failed verify run blocks the merge. Off by default: results are advice.",
@@ -705,6 +713,14 @@
                 "pattern": "^[^\\s~^:?*[\\\\]+$"
               },
               "description": "Base branches whose pull requests may start a verify run, such as [main]."
+            },
+            "trigger": {
+              "description": "What starts a verify run. command (the default): only @lgtmoose verify. after_review: also a clean review, once for each head and app, when the deployment sets verify.allowAfterReview. Code that perhaps no person has read then runs with the environment's credentials. Read from the tip of the base branch, and the default branch must say after_review too. The pull request's author and whoever pushed its head must be people with write access. Only the latest push is checked, so commits a bot pushed before it run too.",
+              "type": "string",
+              "enum": [
+                "command",
+                "after_review"
+              ]
             },
             "blocking": {
               "default": false,
