@@ -14,7 +14,7 @@ const coworkerModelSchema = z
       .enum(["anthropic", "bedrock"])
       .default("anthropic")
       .describe(
-        "anthropic: the team's Anthropic API key, from the coworker's chat secret (`anthropicApiKey`); put it there before you deploy a switch to `anthropic`, or nobody gets an answer. bedrock: Amazon Bedrock in this account and region, through the worker's role; no key. Call the model once yourself first, in an account that hasn't used it: Bedrock enables a model at its first call, which takes AWS Marketplace permissions that the role doesn't have, so the coworker's questions would fail with a 403 (docs/coworker-self-hosting.md, Using Bedrock).",
+        "anthropic: the team's Anthropic API key, from the coworker's chat secret (`anthropicApiKey`); put it there before you deploy a switch to `anthropic`, or nobody gets an answer. On AWS, run `/coworker pause` before you deploy a switch away from `bedrock`, and `/coworker resume` once it has gone through: the deploy takes away the worker's right to call Bedrock before it updates the worker, so a question asked in between could fail. bedrock: Amazon Bedrock in this account and region, through the worker's role; no key. Call the model once yourself first, in an account that hasn't used it: Bedrock enables a model at its first call, which takes AWS Marketplace permissions that the role doesn't have, so the coworker's questions would fail with a 403 (docs/coworker-self-hosting.md, Using Bedrock).",
       ),
     id: z
       .string()
@@ -208,7 +208,7 @@ export const coworkerSchema = z
       .regex(/^[CG][A-Z0-9]{2,}$/, "use a Slack channel id, such as C0123456789")
       .optional()
       .describe(
-        "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd (see monthlyCapUsd for when questions are refused first), its weekly spend summary, each Monday at 09:00 UTC, and each time an admin pauses or resumes it. The summary is skipped while a deploy's `restore:` pause holds (docs/coworker-restore.md says when a deploy sets one), and only the skip is logged; one skipped on a month's first Monday doesn't give the month before's final figures, and no later run does (NIC-1847). A person's pause doesn't stop it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts, the summary (unless skipped) and the pauses are only logged.",
+        "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd (see monthlyCapUsd for when questions are refused first), its weekly spend summary, each Monday at 09:00 UTC, and each time an admin pauses or resumes it. The summary is skipped while a deploy's `restore:` pause holds (docs/coworker-restore.md says when a deploy sets one), and only the skip is logged; one skipped on a month's first Monday doesn't give the month before's final figures, and no later run does (NIC-1847). A person's pause doesn't stop it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. A channel set or changed in the middle of a month gets no alert for a share the month's spend has already reached, unless monthlyCapUsd changes too; `/coworker spend` shows the spend. Unset, the alerts, the summary (unless skipped) and the pauses are only logged.",
       ),
     admins: z
       .array(slackUserId)
