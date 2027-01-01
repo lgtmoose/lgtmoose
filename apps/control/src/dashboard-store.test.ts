@@ -6,6 +6,7 @@ import {
   findings,
   providerCooldowns,
   providerUsage,
+  pullRequestDispatches,
   pullRequests,
   replaceBatchUsage,
   reviewRuns,
@@ -195,6 +196,49 @@ describe("drizzleDashboardStore", () => {
       { repo: "acme/api", openFindings: 2, blocking: 1, lastRunAt: expect.any(String) },
     ]);
     expect(await store.repoSummaries([])).toEqual([]);
+  });
+
+  it("says which pull requests are closed, and which the viewer opened (NIC-2717)", async () => {
+    const add = async (repo: string, number: number, authorId: number | null) => {
+      await db.insert(pullRequests).values({
+        installationId: 1,
+        repo,
+        number,
+        author: "ada",
+        authorId,
+        headSha: "a".repeat(40),
+        baseSha: "b".repeat(40),
+      });
+    };
+    await add("Acme/States", 1, 7);
+    await add("acme/states", 2, 8);
+    await add("acme/states", 3, null);
+    await add("acme/states", 4, 7);
+    // The same pull request, recorded again under another case.
+    await add("ACME/states", 4, null);
+    const at = new Date("2026-11-15T10:00:00Z");
+    await db.insert(pullRequestDispatches).values([
+      { repo: "acme/states", number: 1, lastEventAt: at, closedAt: at },
+      { repo: "acme/states", number: 2, lastEventAt: at },
+      // Another repository's, and one with no record here.
+      { repo: "acme/other", number: 3, lastEventAt: at, closedAt: at },
+      { repo: "acme/states", number: 5, lastEventAt: at, closedAt: at },
+    ]);
+    const pull = (number: number, repo = "acme/states") => ({ repo, number });
+    const asked = [pull(1, "Acme/States"), pull(1), pull(2), pull(3), pull(4), pull(5)];
+    const states = async (userId?: number, one = store) =>
+      (await one.pullRequestStates(asked, userId)).sort((a, b) => a.number - b.number);
+    expect(await states(7)).toEqual([
+      { ...pull(1), closed: true, yours: true },
+      pull(2),
+      pull(3),
+      { ...pull(4), yours: true },
+    ]);
+    // No user ID for the viewer: none is theirs, and the login isn't tried.
+    expect(await states()).toEqual([{ ...pull(1), closed: true }, pull(2), pull(3), pull(4)]);
+    expect(await store.pullRequestStates([], 7)).toEqual([]);
+    const tenantId = "7b0c7c55-1d2b-4c1e-9a43-6b0f2d6f1a28";
+    expect(await states(7, drizzleDashboardStore(db, { tenantId }))).toEqual([]);
   });
 
   it("lists open findings in scope, most severe first, text as stored", async () => {

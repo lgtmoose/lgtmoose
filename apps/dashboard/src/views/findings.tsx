@@ -20,7 +20,7 @@ import {
   severityLabel,
 } from "../format.js";
 import { usePage } from "../page.js";
-import type { Finding } from "../types.js";
+import type { Finding, PullRequestState } from "../types.js";
 import { Button, Card, PageHeader } from "../ui/kit.js";
 import { Ago, List, type Column, type Filter } from "./list.js";
 import { LatestRuns, PullRequestStatus, type PullRequestRuns } from "./pull-request.js";
@@ -30,6 +30,8 @@ export interface FindingsReply {
   findings: Finding[];
   /** One PR's latest decision (NIC-1145): null when none is recorded; absent from an older API. */
   decision?: RunDecision | null;
+  /** Absent from an older API, or when it couldn't be read. */
+  pullRequests?: PullRequestState[];
 }
 
 export function loadFindings(
@@ -367,7 +369,7 @@ export function Findings({
   // With several tenants, `findings ack` needs the finding's organization (NIC-2509).
   const ackOrg = (of: string) => (multiTenant === true ? of.split("/")[0] : undefined);
   const onePr = repo !== undefined && pr !== undefined;
-  const { decision } = reply;
+  const { decision, pullRequests } = reply;
   // Answers given on this page, so Copy for agent matches what the page now shows without
   // fetching the list again: a declined finding is left out, a fixed one is marked claimed.
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answered>>(new Map());
@@ -479,7 +481,12 @@ export function Findings({
       <PageHeader title={routeTitle({ page: "findings", repo, pr }) ?? ""} />
       {onePr ? (
         <>
-          <PullRequestStatus decision={decision} findings={forAgent()} runs={runs ?? { runs: [] }}>
+          <PullRequestStatus
+            decision={decision}
+            closed={pullRequests?.some((pull) => pull.closed === true) === true}
+            findings={forAgent()}
+            runs={runs ?? { runs: [] }}
+          >
             <CopyForAgent
               url={pullRequestUrl(repo, pr)}
               // The same markdown as `lgtmoose findings <repo>#<pr> --format md`.

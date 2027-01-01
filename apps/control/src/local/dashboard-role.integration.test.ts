@@ -241,7 +241,10 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       repos: [{ repo: "acme/shop", openFindings: 1, blocking: 1 }],
     });
     const listed = await get("/api/findings", { repo: "acme/shop" });
-    expect(listed).toMatchObject({ findings: [{ title: "Off by one" }] });
+    expect(listed).toMatchObject({
+      findings: [{ title: "Off by one" }],
+      pullRequests: [{ repo: "acme/shop", number: 7 }],
+    });
     // Answering a finding (NIC-1140), through its function.
     const findingId = (listed.findings as { id: string }[])[0]?.id ?? "";
     const answered = await handleDashboardRequest(deps, {

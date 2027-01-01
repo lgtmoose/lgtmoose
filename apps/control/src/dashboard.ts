@@ -59,6 +59,7 @@ import {
   type DashboardSession,
   type DashboardStore,
   type ProviderUse,
+  type PullRequestState,
 } from "./dashboard-store.js";
 import {
   arrangeOwnAccounts,
@@ -1067,6 +1068,30 @@ function scope(session: DashboardSession, repo: string | undefined): string[] | 
   return [name];
 }
 
+/**
+ * What's known of the pull requests a list is about: those of its `rows`, or the one asked for,
+ * which may have none (NIC-2717). When it can't be read the list is sent without it, so nothing is
+ * taken as closed.
+ */
+async function pullStates(
+  deps: DashboardDeps,
+  session: DashboardSession,
+  repos: readonly string[],
+  number: number | undefined,
+  rows: readonly { repo: string; number: number }[],
+): Promise<{ pullRequests?: PullRequestState[] }> {
+  const pulls = number === undefined ? rows : repos.map((repo) => ({ repo, number }));
+  try {
+    return { pullRequests: await deps.store.pullRequestStates(pulls, session.userId) };
+  } catch (error) {
+    deps.log("dashboard pull request states unreadable", {
+      level: "error",
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return {};
+  }
+}
+
 const LEARNING_STATUSES: readonly LearningStatus[] = ["pending", "active", "retired"];
 /** The most learnings one list shows, newest first. */
 const LEARNINGS_LIMIT = 200;
@@ -1649,6 +1674,7 @@ export async function handleDashboardRequest(
           canAnswer: isOurs(finding.source) && session.writeRepos.includes(finding.repo),
         })),
         ...decision,
+        ...(await pullStates(deps, session, repos, number, findings)),
       });
     }
     case "GET /api/runs": {
@@ -1669,7 +1695,10 @@ export async function handleDashboardRequest(
       );
       // Personal providers only for those the Contributors page shows them to (`runForViewer`,
       // NIC-1335).
-      return json(200, { runs: runs.map((run) => runForViewer(run, session)) });
+      return json(200, {
+        runs: runs.map((run) => runForViewer(run, session)),
+        ...(await pullStates(deps, session, repos, number, runs)),
+      });
     }
     case "GET /api/learnings":
       return listLearnings(deps, session, request.query.status);

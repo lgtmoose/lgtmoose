@@ -3,7 +3,7 @@ import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
 import { cleanup, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderPage } from "../testing.js";
-import type { Finding, Run, Spend } from "../types.js";
+import type { Finding, PullRequestState, Run, Spend } from "../types.js";
 import { Repository } from "./repository.js";
 
 const DAY = (day: number) => `2026-12-${String(day).padStart(2, "0")}T00:00:00.000Z`;
@@ -52,8 +52,14 @@ const SPEND: Spend = {
   repos: [{ repo: "acme/api", usd: 5 }],
 };
 
-function show(findings: Finding[], runs: Run[], spend: Spend | undefined = SPEND) {
-  renderPage(<Repository repo="Acme/API" findings={findings} runs={runs} spend={spend} />);
+function show(
+  findings: Finding[],
+  runs: Run[],
+  spend: Spend | undefined = SPEND,
+  pullRequests: PullRequestState[] = [],
+) {
+  const data = { findings, runs, spend, pullRequests };
+  renderPage(<Repository repo="Acme/API" {...data} />);
 }
 
 const section = (name: RegExp) =>
@@ -95,7 +101,31 @@ describe("a repository's page", () => {
     expect(screen.getByRole("link", { name: "#3" }).getAttribute("href")).toBe(
       "/findings?repo=Acme%2FAPI&pr=3",
     );
-    expect(screen.getAllByText(/^Merged pull requests can still be listed/)).toHaveLength(1);
+    expect(screen.getAllByText(/^Something not listed here can hold approval/)).toHaveLength(1);
+  });
+
+  it("leaves closed pull requests out, and says how many findings are on them", () => {
+    const states = [2, 3, 5].map((number) => ({ repo: "acme/api", number, closed: true }));
+    show(
+      [finding(3, { severity: "blocking" }), finding(1), finding(2), finding(2)],
+      [run(5, { status: "failed" }), run(4, { status: "failed" })],
+      SPEND,
+      [...states, { repo: "acme/api", number: 1 }],
+    );
+    expect(pulls()).toEqual(["#4failed", "#1 · 1 should-fix"]);
+    expect(fact("Open findings")).toBe("43 on closed pull requests");
+    expect(fact("Blocking")).toBe("11 on closed pull requests");
+    // The latest runs are a record.
+    expect(section(/^Latest runs/).getByRole("link", { name: "#5" })).toBeTruthy();
+  });
+
+  it("counts at least that many on closed ones when the list is cut off", () => {
+    const most = Array.from({ length: DASHBOARD_LIST_LIMITS.findings }, (_, index) =>
+      finding(index < 9 ? 1 : 2, index < 20 ? { severity: "blocking" } : {}),
+    );
+    show(most, [], SPEND, [{ repo: "acme/api", number: 1, closed: true }]);
+    expect(fact("Open findings")).toBe("500+9+ on closed pull requests");
+    expect(fact("Blocking")).toBe("209 on closed pull requests");
   });
 
   it("looks past a run that was turned away with nothing owed", () => {
@@ -173,7 +203,9 @@ describe("a repository's page", () => {
       [[capped], spent(0, 0), false],
       [[capped], undefined, false],
     ] as [Run[], Spend | undefined, boolean][]) {
-      renderPage(<Repository repo="acme/api" findings={[]} runs={runs} spend={spend} />);
+      renderPage(
+        <Repository repo="acme/api" findings={[]} runs={runs} pullRequests={[]} spend={spend} />,
+      );
       expect(note() !== null).toBe(expected);
       cleanup();
     }
