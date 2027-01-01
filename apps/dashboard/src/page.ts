@@ -18,6 +18,8 @@ export interface PageControls {
   notify: (message: string) => void;
   /** The section of Settings the address names, which changes without a load. */
   section?: SettingsSectionId | undefined;
+  /** Changes each time a section is gone to, even the one shown already. */
+  sectionAsked?: number | undefined;
 }
 
 const PageContext = createContext<PageControls>({

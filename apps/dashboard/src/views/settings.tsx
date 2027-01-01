@@ -1,7 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText, send } from "../api.js";
 import { PriceWarnings, SpendWarnings, Table } from "../components.js";
-import { listValue, settingSource, settingValue, type SettingsSectionId } from "../format.js";
+import {
+  listValue,
+  settingSource,
+  settingsTitle,
+  settingValue,
+  type SettingsSectionId,
+} from "../format.js";
 import { usePage } from "../page.js";
 import {
   SETTINGS_CARDS,
@@ -36,11 +42,21 @@ import {
   TextField,
 } from "../ui/kit.js";
 import { ToastProvider, useToast } from "../ui/toast.js";
-import { ByoKeysSection } from "./byo-keys.js";
+import { byoCard, ByoKeysSection } from "./byo-keys.js";
 import { useOrgSettings } from "./org-settings.js";
-import { SettingsSections, useFormState, type SettingsSection } from "./settings-sections.js";
+import {
+  cardText,
+  FoundCard,
+  type Cards,
+  HiddenContext,
+  SettingsSections,
+  useFormState,
+  useSearch,
+  type SettingsSection,
+} from "./settings-sections.js";
 import {
   loadVerifyEnvironments,
+  VERIFY_CARD,
   VerifyEnvironmentsSection,
   type VerifyEnvironmentsData,
 } from "./verify-environments.js";
@@ -513,6 +529,33 @@ function OverriddenBadge({ setting }: { setting: Setting }): ReactNode {
   ) : undefined;
 }
 
+const titleOfCard = (key: string): string =>
+  SETTINGS_CARDS.find((card) => card.id === cardOf(key))?.title ?? "";
+
+/** What search looks in for a setting: not its value. */
+const settingText = ({ key, description }: Setting): string =>
+  [titleOfCard(key), subgroupOf(key), settingLabel(key), key, description].join(" ");
+
+const PRICES_HELP =
+  "USD per million tokens, by model tier, for the cost estimate. Empty: the Claude list price.";
+
+/** The same for the prices, which are found together. */
+const pricesText = (prices: readonly Setting[]): string =>
+  [
+    "Budgets and prices. Prices.",
+    PRICES_HELP,
+    ...prices.map(({ key }) => `${key} ${PRICE_FIELDS[priceOf(key)?.field ?? ""] ?? ""}`),
+  ].join(" ");
+
+/** What search can find in a card of runtime settings: each setting, and the prices as one. */
+function textsOf(settings: readonly Setting[]): string[] {
+  const prices = settings.filter(({ key }) => priceOf(key) !== undefined);
+  return [
+    ...settings.filter(({ key }) => priceOf(key) === undefined).map(settingText),
+    ...(prices.length === 0 ? [] : [pricesText(prices)]),
+  ];
+}
+
 /** One setting: its name, key, description, values and source, and an owner's control. */
 function SettingRow({
   setting,
@@ -531,8 +574,9 @@ function SettingRow({
   const control = controlOf(setting);
   const label = settingLabel(setting.key);
   const range = control.kind === "number" ? rangeText(control) : undefined;
+  const hidden = !useSearch()(settingText(setting));
   return (
-    <div className="setting" data-setting={setting.key}>
+    <div className="setting" data-setting={setting.key} hidden={hidden}>
       <div className="setting__info">
         <div className="setting__title">
           <span className="setting__label">{label}</span>
@@ -564,7 +608,9 @@ function SettingRow({
         <PriceWarnings warnings={warnings} />
       </div>
       {owner ? (
-        <SettingEditor setting={setting} control={control} login={login} changed={changed} />
+        <HiddenContext value={hidden}>
+          <SettingEditor setting={setting} control={control} login={login} changed={changed} />
+        </HiddenContext>
       ) : undefined}
     </div>
   );
@@ -713,12 +759,11 @@ function PriceTable({
     if (!fields.includes(field)) fields.push(field);
     byTier.set(tier, (byTier.get(tier) ?? new Map<string, Setting>()).set(field, setting));
   }
+  const hidden = !useSearch()(pricesText(prices));
   return (
-    <div className="price-table">
+    <div className="price-table" hidden={hidden}>
       <h3 className="subgroup">Prices</h3>
-      <p className="setting__description">
-        USD per million tokens, by model tier, for the cost estimate. Empty: the Claude list price.
-      </p>
+      <p className="setting__description">{PRICES_HELP}</p>
       <PriceWarnings warnings={warnings} />
       <div className="table-wrap">
         <table>
@@ -739,7 +784,9 @@ function PriceTable({
                   return (
                     <td key={field}>
                       {setting === undefined ? undefined : (
-                        <PriceCell setting={setting} {...props} />
+                        <HiddenContext value={hidden}>
+                          <PriceCell setting={setting} {...props} />
+                        </HiddenContext>
                       )}
                     </td>
                   );
@@ -766,6 +813,7 @@ function CardBody({
   login: string;
   changed: Changed;
 }): ReactNode {
+  const found = useSearch();
   const prices = settings.filter((setting) => priceOf(setting.key) !== undefined);
   const groups = new Map<string, Setting[]>();
   for (const setting of settings) {
@@ -776,7 +824,11 @@ function CardBody({
   return (
     <>
       {[...groups].map(([group, rows]) => (
-        <div key={group} className="setting-group">
+        <div
+          key={group}
+          className="setting-group"
+          hidden={!rows.some((setting) => found(settingText(setting)))}
+        >
           {group === "" ? undefined : <h3 className="subgroup">{group}</h3>}
           {rows.map((setting) => (
             <SettingRow
@@ -952,13 +1004,21 @@ export function SettingsPage({
   });
   const warnings = placed(priceWarnings, settings);
   /** The runtime settings' cards of a section. */
-  const runtimeCards = (section: SettingsSectionId): ReactNode[] =>
+  const runtimeCards = (section: SettingsSectionId): { texts: string[]; card: ReactNode }[] =>
     SETTINGS_CARDS.filter((card) => card.section === section).flatMap((card) => {
       const listed = settings.filter((setting) => cardOf(setting.key) === card.id);
-      return listed.length === 0
-        ? []
-        : [
-            <Card key={card.id} title={card.title} description={card.description}>
+      if (listed.length === 0) return [];
+      const texts = textsOf(listed);
+      return [
+        {
+          texts,
+          card: (
+            <FoundCard
+              key={card.id}
+              title={card.title}
+              description={card.description}
+              texts={texts}
+            >
               <CardBody
                 settings={listed}
                 warnings={warnings}
@@ -966,61 +1026,86 @@ export function SettingsPage({
                 login={login}
                 changed={changed}
               />
-            </Card>,
-          ];
+            </FoundCard>
+          ),
+        },
+      ];
     });
+  /** A section, with other cards before or after its runtime settings; none when it's empty. */
   const section = (
     id: SettingsSectionId,
-    title: string,
-    { before, after }: { before?: ReactNode; after?: ReactNode } = {},
+    { before, after }: { before?: Cards | undefined; after?: Cards | undefined } = {},
   ): SettingsSection[] => {
     const cards = runtimeCards(id);
     if (before === undefined && after === undefined && cards.length === 0) return [];
     return [
       {
         id,
-        title,
+        title: settingsTitle(id, { keys: showByo }),
+        texts: [
+          ...(before?.texts ?? []),
+          ...cards.flatMap(({ texts }) => texts),
+          ...(after?.texts ?? []),
+        ],
         content: (
           <>
-            {before}
-            {cards}
-            {after}
+            {before?.content}
+            {cards.map(({ card }) => card)}
+            {after?.content}
           </>
         ),
       },
     ];
   };
+  const ignoredCard = {
+    title: settingsTitle("ignored", { keys: showByo }),
+    description: "Stored overrides that apply to nothing. Unset the ones you no longer need.",
+    fields: ignored.map(({ key }) => key).join(" "),
+  };
   const sections = [
-    ...section("repositories", "Repositories and rules", { before: orgCards.repositories }),
-    ...section("models", showByo ? "Models and keys" : "Models", {
-      after: showByo ? (
-        <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />
-      ) : undefined,
+    ...section("repositories", { before: orgCards?.repositories }),
+    ...section("models", {
+      after: showByo
+        ? {
+            texts: [cardText(byoCard(byo))],
+            content: (
+              <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />
+            ),
+          }
+        : undefined,
     }),
-    ...section("spend", "Spend", { before: orgCards.spend }),
-    ...section("reviews", "Reviews"),
-    ...section("commands", "Commands"),
-    ...section("tickets", "Tickets", { before: orgCards.tickets }),
-    ...section("access", "Access", { after: orgCards.access }),
-    ...section("verify", "Verify environments", {
-      after: owner && verify !== undefined ? <VerifyEnvironmentsSection {...verify} /> : undefined,
-    }),
-    ...section("ignored", "Ignored overrides", {
+    ...section("spend", { before: orgCards?.spend }),
+    ...section("reviews"),
+    ...section("commands"),
+    ...section("tickets", { before: orgCards?.tickets }),
+    ...section("access", { after: orgCards?.access }),
+    ...section("verify", {
       after:
-        owner && ignored.length > 0 ? (
-          <Card
-            title="Ignored overrides"
-            description="Stored overrides that apply to nothing. Unset the ones you no longer need."
-          >
-            <div className="setting-group">
-              {ignored.map((override) => (
-                <IgnoredRow key={override.key} override={override} />
-              ))}
-            </div>
-          </Card>
-        ) : undefined,
+        owner && verify !== undefined
+          ? {
+              texts: [cardText(VERIFY_CARD)],
+              content: <VerifyEnvironmentsSection {...verify} />,
+            }
+          : undefined,
     }),
-    ...section("other", "Other"),
+    ...section("ignored", {
+      after:
+        owner && ignored.length > 0
+          ? {
+              texts: [cardText(ignoredCard)],
+              content: (
+                <FoundCard {...ignoredCard}>
+                  <div className="setting-group">
+                    {ignored.map((override) => (
+                      <IgnoredRow key={override.key} override={override} />
+                    ))}
+                  </div>
+                </FoundCard>
+              ),
+            }
+          : undefined,
+    }),
+    ...section("other"),
   ];
   const showOrgError = owner && orgError !== undefined;
   return (

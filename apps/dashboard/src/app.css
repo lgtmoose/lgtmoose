@@ -1571,8 +1571,49 @@ pre.body {
   align-items: start;
 }
 
-.card + .settings-layout {
+.card + .settings-search {
   margin-top: var(--space-5);
+}
+
+.settings-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin-bottom: var(--space-5);
+}
+
+.settings-search .field {
+  flex: 0 1 360px;
+  min-width: 0;
+}
+
+.settings-search p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* What search leaves out: the classes' own display would show it. */
+.settings-sections [hidden] {
+  display: none;
+}
+
+/* Space above every card shown but the first, whichever search leaves out. */
+.settings-found ~ .card {
+  margin-top: 0;
+}
+
+.settings-found ~ .card:not([hidden]) ~ .card {
+  margin-top: var(--space-5);
+}
+
+/* The section a search's results are in. */
+.settings-found {
+  margin: 0 0 var(--space-3);
+}
+
+.settings-sections > section:not([hidden]) ~ section:not([hidden]) .settings-found {
+  margin-top: var(--space-6);
 }
 
 .settings-toc {

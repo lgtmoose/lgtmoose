@@ -1,4 +1,4 @@
-import { MAX_PR_NUMBER, REPO, routePath } from "../format.js";
+import { hasWords, MAX_PR_NUMBER, REPO, routePath, wordsOf } from "../format.js";
 import type { IconName } from "./icons.js";
 import type { NavGroup } from "./nav.js";
 
@@ -40,8 +40,6 @@ const PULL_LINK =
 /** "418", "#418", "storefront 418" or "acme/storefront#418". */
 const NUMBERED = /^(?:(.*?\S)(?:\s*#\s*|\s+))?#?(\d{1,10})$/;
 
-const wordsOf = (text: string): string[] => text.toLowerCase().split(/\s+/).filter(Boolean);
-
 /** Those whose name has every word; the ones it starts with, whole or after the owner, first. */
 function matching<T>(all: readonly T[], words: readonly string[], nameOf: (one: T) => string): T[] {
   const first = words[0] ?? "";
@@ -50,7 +48,7 @@ function matching<T>(all: readonly T[], words: readonly string[], nameOf: (one: 
     return name.startsWith(first) || name.includes(`/${first}`) ? 0 : 1;
   };
   return all
-    .filter((one) => words.every((word) => nameOf(one).toLowerCase().includes(word)))
+    .filter((one) => hasWords(nameOf(one), words))
     .toSorted((a, b) => starts(a) - starts(b));
 }
 
@@ -117,14 +115,15 @@ function pullsOf(
 }
 
 /**
- * Where the text can go: pull requests it names, pages, repositories, then those repositories'
- * latest pull requests. Before anything is typed: the latest pull requests, then the rest.
+ * Where the text can go: pull requests it names, pages, repositories, sections of Settings, then
+ * those repositories' latest pull requests. Before anything is typed: the latest pull requests, then the rest.
  */
 export function placesFor(
   typed: string,
   menu: readonly NavGroup[],
   searched: Searched | undefined,
   current: string | undefined,
+  sections: readonly Place[] = [],
 ): PlaceGroup[] {
   const text = typed.trim();
   const words = wordsOf(text);
@@ -167,6 +166,15 @@ export function placesFor(
           group("Pull requests", named.map(pullPlace)),
           pageGroup,
           repoGroup,
+          // By a word of its own name: "settings" alone is the page.
+          group(
+            "Settings",
+            sections.filter(
+              ({ label }) =>
+                hasWords(`settings ${label}`, words) &&
+                words.some((word) => hasWords(label, [word])),
+            ),
+          ),
           latest(pullsOf(repos, searched, named), SHOWN),
         ];
   return found.filter((one) => one.places.length > 0 || one.latest === true);

@@ -5,7 +5,7 @@ import { App } from "../router.js";
 import { openMenu, stubApi, stubRadixDom } from "../testing.js";
 import type { Me } from "../types.js";
 import { placesFor, type Searched } from "./go-to-results.js";
-import { navGroups } from "./nav.js";
+import { navGroups, settingsPlaces } from "./nav.js";
 
 const ME: Me = {
   login: "ada",
@@ -46,6 +46,38 @@ describe("what Go to finds", () => {
     );
     // Only an owner has Settings, here as in the menu.
     expect(hrefs("settings")).toEqual([]);
+  });
+
+  it("finds an owner's sections of Settings by their names, once something is typed", () => {
+    const places = (me: Me, text: string) =>
+      placesFor(text, navGroups(me, [], undefined), SEARCHED, undefined, settingsPlaces(me))
+        .filter(({ label }) => label === "Settings")
+        .flatMap((group) => group.places.map(({ label, href }) => [label, href]));
+    const owner: Me = { ...ME, orgs: ["acme"], ownerOrgs: ["acme"] };
+    const cloud: Me = {
+      ...owner,
+      multiTenant: true,
+      activeTenantId: "t1",
+      activeRole: "owner",
+    };
+    expect(places(owner, "spe")).toEqual([["Spend", "/settings?section=spend"]]);
+    expect(places(owner, "settings verify")).toEqual([
+      ["Verify environments", "/settings?section=verify"],
+    ]);
+    // The page itself, and nothing typed, list none of them.
+    expect(places(owner, "settings")).toEqual([]);
+    expect(places(owner, "")).toEqual([]);
+    // Only Cloud has the organization's repositories and model keys there.
+    expect(places(owner, "models")).toEqual([["Models", "/settings?section=models"]]);
+    expect(places(owner, "rules")).toEqual([]);
+    expect(places(cloud, "keys")).toEqual([["Models and keys", "/settings?section=models"]]);
+    expect(places(cloud, "rules")).toEqual([
+      ["Repositories and rules", "/settings?section=repositories"],
+    ]);
+    // Those that are there only with something in them aren't offered.
+    expect(places(cloud, "ignored")).toEqual([]);
+    expect(places(ME, "spend")).toEqual([]);
+    expect(places({ ...cloud, activeRole: "member" }, "spend")).toEqual([]);
   });
 
   it("finds pages and repositories by any words of their names, those starting with them first", () => {
