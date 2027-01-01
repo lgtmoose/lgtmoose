@@ -119,8 +119,24 @@ const COLUMNS: readonly Column<Run>[] = [
   { key: "kind", heading: "Kind", cell: (run) => run.kind },
   // A turned-away run says why: "turned away: waiting for CI" (NIC-1221).
   { key: "status", heading: "Status", cell: (run) => <RunStatusBadge run={run} /> },
-  { key: "decision", heading: "Decision", cell: (run) => <Decision run={run} /> },
-  { key: "files", heading: "Files", cell: files },
+  {
+    key: "decision",
+    heading: "Decision",
+    cell: (run) => (run.decision === undefined ? "—" : <Decision run={run} />),
+  },
+  {
+    key: "files",
+    heading: "Files",
+    cell: (run) => (
+      <>
+        {files(run)}
+        {/* Only on a card, which has no heading to say it. */}
+        <span className="list__unit">
+          {(run.filesTotal ?? run.filesDone) === 1 ? " file" : " files"}
+        </span>
+      </>
+    ),
+  },
   {
     key: "took",
     heading: "Took",

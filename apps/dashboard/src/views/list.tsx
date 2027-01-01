@@ -198,6 +198,13 @@ export function List<Row extends { id: string; repo: string }>({
     shown.sort((a, b) => compare(sort.by(a), sort.by(b), sort.sign));
   }
 
+  /** Sorts by a column, its usual way round first; by the one already sorted by, the other way. */
+  const sortOn = (key: string) => {
+    const first = columns.find((one) => one.key === key)?.descending === true ? -1 : 1;
+    const next = (sort?.key === key ? -sort.sign : first) === 1 ? key : `-${key}`;
+    change("sort", next === defaultSort ? undefined : next);
+  };
+
   const clear = () => {
     const none = Object.fromEntries(
       [...filters.map(({ key }) => key), "q"].map((key) => [key, ""]),
@@ -235,27 +242,30 @@ export function List<Row extends { id: string; repo: string }>({
     );
   } else if (shown.length > 0) {
     list = (
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              {columns.map(({ key, heading, sortBy, descending }) => {
-                if (sortBy === undefined) return <th key={key}>{heading}</th>;
+      // On a narrow screen app.css makes each row a card and hides the headings, for the sort control
+      // above. Some browsers then stop treating it as a table, so each part says what it is.
+      <div className="table-wrap list">
+        <table role="table">
+          <thead role="rowgroup">
+            <tr role="row">
+              {columns.map(({ key, heading, sortBy }) => {
+                if (sortBy === undefined) {
+                  return (
+                    <th key={key} role="columnheader">
+                      {heading}
+                    </th>
+                  );
+                }
                 const sorted = sort?.key === key ? sort.sign : 0;
-                const first = descending === true ? -1 : 1;
-                const next = (sorted === 0 ? first : -sorted) === 1 ? key : `-${key}`;
                 return (
                   <th
                     key={key}
+                    role="columnheader"
                     {...(sorted === 0
                       ? {}
                       : { "aria-sort": sorted === 1 ? "ascending" : "descending" })}
                   >
-                    <button
-                      type="button"
-                      className="sort"
-                      onClick={() => change("sort", next === defaultSort ? undefined : next)}
-                    >
+                    <button type="button" className="sort" onClick={() => sortOn(key)}>
                       {heading}
                       <span aria-hidden="true" className="sort__arrow">
                         {sorted === 0 ? "↕" : undefined}
@@ -268,12 +278,22 @@ export function List<Row extends { id: string; repo: string }>({
               })}
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup">
             {shown.map((row) => (
-              <tr key={row.id}>
-                {columns.map((column) => (
-                  <td key={column.key}>{column.cell(row)}</td>
-                ))}
+              <tr key={row.id} role="row">
+                {columns.map((column) => {
+                  const value = column.cell(row);
+                  return (
+                    <td
+                      key={column.key}
+                      role="cell"
+                      className={`list__${column.key}${value === "—" ? " list__none" : ""}`}
+                      data-label={column.heading}
+                    >
+                      {value}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>
@@ -336,6 +356,26 @@ export function List<Row extends { id: string; repo: string }>({
               </div>
             );
           })}
+          {/* Instead of the table's headings on a narrow screen: app.css shows one or the other. */}
+          {card === undefined && rows.length > 0 && sort !== undefined ? (
+            <div className="filters__sort">
+              <Select
+                label="Sort by"
+                value={sort.key}
+                options={columns
+                  .filter((column) => column.sortBy !== undefined)
+                  .map(({ key, heading }) => ({ value: key, label: heading }))}
+                onChange={sortOn}
+              />
+              <button
+                type="button"
+                aria-label={sort.sign === 1 ? "Sort descending" : "Sort ascending"}
+                onClick={() => sortOn(sort.key)}
+              >
+                <span aria-hidden="true">{sort.sign === 1 ? "↑" : "↓"}</span>
+              </button>
+            </div>
+          ) : undefined}
           {filtered || (pickRepo && repo !== undefined) ? (
             <Button variant="ghost" onClick={clear}>
               Clear filters

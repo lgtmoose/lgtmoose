@@ -170,6 +170,59 @@ describe("a list", () => {
     expect(screen.queryByRole("note")).toBeNull();
   });
 
+  it("names each value for the cards on a narrow screen, and stays a table there", () => {
+    showRuns(RUNS.slice(0, 1));
+    const cells = screen.getAllByRole("cell");
+    expect(cells.slice(0, 3).map((cell) => cell.dataset["label"])).toEqual([
+      "Started",
+      "Pull request",
+      "Kind",
+    ]);
+    // What a card leaves out: a run with no cost.
+    const none = cells.filter((cell) => cell.classList.contains("list__none"));
+    expect(none.map((cell) => [cell.dataset["label"], cell.textContent])).toContainEqual([
+      "Cost",
+      "—",
+    ]);
+    expect(none.every((cell) => cell.textContent === "—")).toBe(true);
+    // Said outright: a browser drops the built-in role of a table that CSS lays out as cards.
+    for (const part of document.querySelectorAll("table, thead, tbody, tr, th, td")) {
+      expect(part.getAttribute("role")).toBeTruthy();
+    }
+  });
+
+  it("counts a run's files on a card, one of them as a file", () => {
+    showRuns([
+      run("r1"),
+      run("r2", { filesTotal: undefined }),
+      run("r3", { filesTotal: 2 }),
+      run("r4", { filesDone: 0, filesTotal: undefined }),
+    ]);
+    const cells = screen.getAllByRole("cell").filter((cell) => cell.dataset["label"] === "Files");
+    expect(cells.map((cell) => cell.textContent)).toEqual([
+      "1/1 file",
+      "1 file",
+      "1/2 files",
+      "0 files",
+    ]);
+  });
+
+  it("sorts from the one control of a narrow screen as from the headings", () => {
+    showRuns();
+    choose("Sort by", "Cost");
+    expect(address()).toBe("/runs?sort=-cost");
+    expect(shown()).toEqual([4, 3, 2, 1]);
+    fireEvent.click(screen.getByRole("button", { name: "Sort ascending" }));
+    expect(address()).toBe("/runs?sort=cost");
+    expect(screen.getByRole("columnheader", { name: "Cost" }).ariaSort).toBe("ascending");
+    fireEvent.click(screen.getByRole("button", { name: "Sort descending" }));
+    choose("Sort by", "Started");
+    expect(address()).toBe("/runs");
+    cleanup();
+    showRuns([]);
+    expect(screen.queryByRole("combobox", { name: "Sort by" })).toBeNull();
+  });
+
   it("gives a date's exact time on hover and to a screen reader", () => {
     showRuns();
     const time = document.querySelector("time");
