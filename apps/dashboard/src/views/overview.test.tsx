@@ -345,6 +345,16 @@ describe("the Overview", () => {
     expect(screen.queryByText("Nothing needs you right now.") === null).toBe(line !== undefined);
   });
 
+  it("lists those that only need a new review after the others", async () => {
+    const runs = [
+      run(9, { decision: "request_changes", blocking: 1 }),
+      run(8, { status: "failed", createdAt: "2026-11-30T10:00:00Z" }),
+    ];
+    stubAll({ ...CALM, "GET /api/runs": { body: { runs } } });
+    show();
+    expect((await lines()).map((line) => line.split(":")[0])).toEqual(["acme/api#8", "acme/api#9"]);
+  });
+
   it("lists five pull requests, and says where the rest are", async () => {
     const findings = [1, 2, 3, 4, 5, 6, 7].map((n) => finding("blocking", `f${n}`, { number: n }));
     stubAll({ ...CALM, "GET /api/findings": { body: { findings } } });

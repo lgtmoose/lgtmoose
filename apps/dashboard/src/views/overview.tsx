@@ -353,7 +353,8 @@ interface PullTodos {
 
 /**
  * The pull requests that need someone, as the gate decides: with blocking findings, changes
- * requested, or a review that failed or waits. Blocking ones first, then newest.
+ * requested, or a review that failed or waits. Blocking ones first, then newest, and those only
+ * waiting for a new review last.
  */
 function pullTodos(
   findings: readonly Finding[] | undefined,
@@ -378,7 +379,7 @@ function pullTodos(
     }
   }
 
-  const found: { pull: PullRequest; blocking: number; todo: Todo }[] = [];
+  const found: { pull: PullRequest; weight: number; todo: Todo }[] = [];
   let shouldFix = 0;
   for (const [about, pull] of pulls) {
     const { repo, number, unfinished } = pull;
@@ -398,7 +399,7 @@ function pullTodos(
       const answers = open.some((finding) => finding.canAnswer === true);
       found.push({
         pull,
-        blocking: blocking.length,
+        weight: blocking.length,
         todo: {
           ...todo,
           what: (
@@ -436,14 +437,14 @@ function pullTodos(
           {`: ${says}.`}
         </>
       );
-      found.push({ pull, blocking: 0, todo: { ...todo, what, action: { label, href, about } } });
+      // Answered ones come last: one merged since stays here, and mustn't push others out.
+      const weight = state === undefined ? -1 : 0;
+      found.push({ pull, weight, todo: { ...todo, what, action: { label, href, about } } });
     } else if (counted.length > 0) shouldFix += 1;
   }
   found.sort(
     (a, b) =>
-      b.blocking - a.blocking ||
-      b.pull.at.localeCompare(a.pull.at) ||
-      b.pull.number - a.pull.number,
+      b.weight - a.weight || b.pull.at.localeCompare(a.pull.at) || b.pull.number - a.pull.number,
   );
   return { todos: found.map(({ todo }) => todo), shouldFix };
 }
