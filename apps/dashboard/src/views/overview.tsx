@@ -6,19 +6,11 @@
  * only to some) is left out.
  */
 import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
-import { countedByGate, isOwnFinding } from "@lgtmoose/core/agent-markdown";
+import { countedByGate } from "@lgtmoose/core/agent-markdown";
 import { useEffect, useReducer, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText } from "../api.js";
 import { A, LocalLink, RouteLink } from "../components.js";
-import {
-  count,
-  lastUseLabel,
-  money,
-  percent,
-  pullRequestUrl,
-  routePath,
-  until,
-} from "../format.js";
+import { count, money, percent, pullRequestUrl, routePath, until } from "../format.js";
 import { usePage } from "../page.js";
 import type { CredentialStatus, Finding, Learning, Me, Run } from "../types.js";
 import { Button, EmptyState, PageHeader } from "../ui/kit.js";
@@ -119,6 +111,7 @@ function useArrivals(loads: OverviewLoads): Arrivals {
 /** What comes first: what stops LGTMoose's work, then pull requests, then what can wait a little. */
 const RANKS = [
   "cap reached",
+  "model key",
   "own credentials broken",
   "cooldown",
   "credentials broken",
@@ -152,6 +145,20 @@ const plural = (value: number, one: string, many = `${one}s`): string =>
 
 /** From this share of the cap, spend is something to look at: where its meter changes colour. */
 const NEAR_CAP = 0.8;
+
+/** An organization's own model key with a problem. The banner above the page says what it is. */
+function modelKeyTodos(me: Me, owner: boolean): Todo[] {
+  if ((me.byoAlerts ?? []).length === 0) return [];
+  return [
+    {
+      key: "model key",
+      rank: "model key",
+      tone: "danger",
+      what: `Your organization's model key needs a look.${owner ? "" : " Only an owner can update it."}`,
+      ...(owner ? { action: { href: SETTINGS, label: "See the model keys" } } : {}),
+    },
+  ];
+}
 
 /** An owner's spend once it's near its cap, or has reached it. */
 function capTodos({ spend }: UsageData, me: Me): Todo[] {
@@ -203,28 +210,25 @@ interface Problem {
   broken: boolean;
   /** After "credentials". */
   says: string;
-  /** What to do about your own. */
-  fix: string;
 }
 
-/** What's wrong with a credential, if anything. */
+/** Whether the provider refused the credential stored now, not one removed or replaced since. */
+function isRefused({ token, storedAt, lastUsedAt, lastUse }: CredentialStatus): boolean {
+  if (lastUse?.outcome !== "refused" || token === "none") return false;
+  return storedAt === undefined || lastUsedAt === undefined || storedAt <= lastUsedAt;
+}
+
+/** What's wrong with a credential, if anything that new ones would fix. */
 function problemOf(credential: CredentialStatus): Problem | undefined {
-  const { expiry, expiresAt, runsOn, lastUse } = credential;
-  const fix = "Store new ones";
-  if (expiry === "expired" || runsOn === "expired") return { broken: true, says: "expired", fix };
-  const says = `need a look. Last use: ${lastUseLabel(lastUse)}`;
-  const outcome = lastUse?.outcome ?? "ok";
-  if (outcome === "refused" || outcome === "failed") {
-    return { broken: true, says, fix: "Check them" };
-  }
-  if (expiry === "soon") {
-    const day =
-      expiresAt === undefined
-        ? "soon"
-        : `on ${new Date(expiresAt).toLocaleDateString(undefined, { dateStyle: "medium" })}`;
-    return { broken: false, says: `expire ${day}`, fix };
-  }
-  return outcome === "ok" ? undefined : { broken: false, says, fix: "Check them" };
+  const { expiry, expiresAt, runsOn } = credential;
+  if (expiry === "expired" || runsOn === "expired") return { broken: true, says: "expired" };
+  if (isRefused(credential)) return { broken: true, says: "were refused at their last use" };
+  if (expiry !== "soon") return undefined;
+  const day =
+    expiresAt === undefined
+      ? "soon"
+      : `on ${new Date(expiresAt).toLocaleDateString(undefined, { dateStyle: "medium" })}`;
+  return { broken: false, says: `expire ${day}` };
 }
 
 /** How many people a line names before it counts the rest. */
@@ -237,7 +241,7 @@ function othersTodo(theirs: readonly (Problem & { login: string; providerId: str
   const { broken, login, providerId, says } = first;
   const people = [...new Set(theirs.map((one) => one.login))];
   const rest = people.length > NAMED ? ` and ${count(people.length - NAMED)} more` : "";
-  const many = `${people.slice(0, NAMED).join(", ")}${rest}: credentials that ${broken ? "stopped working" : "need a look soon"}.`;
+  const many = `${people.slice(0, NAMED).join(", ")}${rest}: credentials that ${broken ? "stopped working" : "expire soon"}.`;
   return [
     {
       key: `others ${broken}`,
@@ -247,7 +251,7 @@ function othersTodo(theirs: readonly (Problem & { login: string; providerId: str
       action: {
         href: CONTRIBUTORS,
         label: "See who to ask",
-        about: broken ? "credentials that stopped working" : "credentials that need a look soon",
+        about: broken ? "credentials that stopped working" : "credentials that expire soon",
       },
     },
   ];
@@ -268,7 +272,7 @@ function credentialTodos({ data, waiting, waitingError }: ContributorsData): Tod
   );
   const own = problems
     .filter(({ you }) => you)
-    .map(({ providerId, broken, says, fix }): Todo => ({
+    .map(({ providerId, broken, says }): Todo => ({
       key: `own ${providerId}`,
       rank: broken ? "own credentials broken" : "own credentials",
       ...(broken ? { tone: "danger" } : {}),
@@ -277,7 +281,7 @@ function credentialTodos({ data, waiting, waitingError }: ContributorsData): Tod
           Your <strong>{providerId}</strong> {`credentials ${says}.`}
         </>
       ),
-      action: { href: CONTRIBUTORS, label: fix, about: providerId },
+      action: { href: CONTRIBUTORS, label: "Store new ones", about: providerId },
     }));
   const others = problems.filter(({ you }) => !you);
   const pulls = waiting?.scope === "owner" && waiting.available ? waiting.pulls.length : 0;
@@ -360,14 +364,6 @@ interface PullTodos {
   otherwiseHeld: boolean;
 }
 
-/** "2 blocking findings and 1 more from another reviewer": ours first, as only ours are listed. */
-function blockingWords(ours: number, others: number): string {
-  if (others === 0) return plural(ours, "blocking finding");
-  const from = others === 1 ? "another reviewer" : "other reviewers";
-  if (ours === 0) return `${plural(others, "blocking finding")} from ${from}`;
-  return `${plural(ours, "blocking finding")} and ${count(others)} more from ${from}`;
-}
-
 /**
  * The pull requests that need someone, as the gate decides: with blocking findings, changes
  * requested, or a review that failed or waits. Blocking ones first, then newest, and those
@@ -403,7 +399,6 @@ function pullTodos(
     const { repo, number, unfinished } = pull;
     const last = decided.get(about);
     const blocking = pull.findings.filter(isBlocking);
-    const others = blocking.filter((one) => !isOwnFinding(one)).length;
     const counted = countedByGate(pull.findings).filter((one) => one.severity !== "nit");
     const requested = last?.decision === "request_changes" && counted.length > 0;
     const todo = { key: about, rank: "pull request" as const };
@@ -413,13 +408,14 @@ function pullTodos(
       const open = blocking.length > 0 ? blocking : counted;
       const what =
         blocking.length > 0
-          ? ` has ${blockingWords(blocking.length - others, others)}`
+          ? ` has ${plural(blocking.length, "blocking finding")}`
           : ` has changes requested, with ${plural(counted.length, "should-fix finding")} open`;
-      const claimed = open.every((finding) => finding.fixClaimedAt !== undefined);
+      // With a blocker, a run has since said why it's still open.
+      const claimed = open.every(
+        ({ fixClaimedAt, blocker }) => fixClaimedAt !== undefined && blocker === undefined,
+      );
       const answers = open.some((finding) => finding.canAnswer === true);
       const label = answers ? "Fix or answer" : "See what to fix";
-      // A pull request's page lists only LGTMoose's findings; other reviewers' are on GitHub.
-      const github = open.some(isOwnFinding) ? undefined : pullRequestUrl(repo, number);
       found.push({
         pull,
         weight: blocking.length,
@@ -431,14 +427,11 @@ function pullTodos(
               {`${what}${claimed ? ", marked fixed but not checked yet" : ""}${state === undefined ? "" : `, and ${state.says}`}.`}
             </>
           ),
-          action:
-            github === undefined
-              ? {
-                  label: claimed ? "See its page" : label,
-                  href: routePath({ page: "findings", repo, pr: number }),
-                  about,
-                }
-              : { label: "See it on GitHub", href: github, about },
+          action: {
+            label: claimed ? "See its page" : label,
+            href: routePath({ page: "findings", repo, pr: number }),
+            about,
+          },
         },
       });
       continue;
@@ -448,7 +441,7 @@ function pullTodos(
       allFindings && counted.length === 0 && last !== undefined && heldForFindings(last)
         ? {
             // Declined or closed since, outdated, or never listed: its page tells them apart.
-            says: "its last review still holds approval, though no finding open now does",
+            says: "its last review still holds approval, though none of LGTMoose's own open findings do",
             label: "See why",
             href: routePath({ page: "findings", repo, pr: number }),
           }
@@ -498,14 +491,19 @@ function shouldFixTodos(pulls: number, listed: number): Todo[] {
   ];
 }
 
+/** The learnings to approve. One for a whole organization takes an owner of it. */
 function learningTodos(learnings: readonly Learning[], me: Me): Todo[] {
-  if (learnings.length === 0 || me.writeRepos === 0) return [];
+  const owned = new Set(me.ownerOrgs.map((org) => org.toLowerCase()));
+  const waiting = learnings.filter(
+    ({ repo, org }) => repo !== undefined || owned.has(org.toLowerCase()),
+  ).length;
+  if (waiting === 0 || me.writeRepos === 0) return [];
   return [
     {
       key: "learnings",
       rank: "learnings",
       tone: "neutral",
-      what: `${plural(learnings.length, "learning waits", "learnings wait")} for approval.`,
+      what: `${plural(waiting, "learning waits", "learnings wait")} for approval.`,
       action: {
         href: routePath({ page: "learnings", status: "pending" }),
         label: "See them",
@@ -539,11 +537,12 @@ function TodoItem({ todo: { what, tone, action, rank } }: { todo: Todo }): React
       <span className="todo__what" role={rank === "failed check" ? "alert" : undefined}>
         {what}
       </span>
-      {action === undefined ? (
+      {rank === "failed check" ? (
         <Button size="sm" onClick={() => void reload()}>
           Try again
         </Button>
-      ) : (
+      ) : undefined}
+      {action === undefined ? undefined : (
         <span className="todo__do">
           <Link href={action.href}>
             {action.label}
@@ -662,6 +661,7 @@ export function Overview({
   const pulls = pullTodos(findings, runs ?? [], me);
   const usageName = owner ? "spend and provider cooldowns" : "provider cooldowns";
   const checks: { name: string; sources: readonly Source[]; todos: Todo[] }[] = [
+    { name: "model keys", sources: [], todos: modelKeyTodos(me, owner) },
     {
       name: usageName,
       sources: ["usage"],
@@ -696,7 +696,7 @@ export function Overview({
     .filter(isIn)
     .flatMap(({ sources, todos: found }) => {
       // When its last reply came after the list was shown; -1 for one that was in it.
-      const at = Math.max(...sources.map((source) => late.indexOf(source)));
+      const at = Math.max(-1, ...sources.map((source) => late.indexOf(source)));
       return found.map((todo) => ({ todo, at }));
     })
     .sort((a, b) => a.at - b.at || RANKS.indexOf(a.todo.rank) - RANKS.indexOf(b.todo.rank))

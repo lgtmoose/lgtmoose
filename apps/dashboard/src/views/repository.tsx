@@ -4,7 +4,6 @@
  * it can't say more than they do, and it stops where they stop.
  */
 import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
-import { isOwnFinding } from "@lgtmoose/core/agent-markdown";
 import type { ReactNode } from "react";
 import { SignedOut } from "../api.js";
 import { LocalLink, RouteLink } from "../components.js";
@@ -90,21 +89,13 @@ export function pullRequestsOf(findings: readonly Finding[], runs: readonly Run[
 
 export const isBlocking = (finding: Finding): boolean => finding.severity === "blocking";
 
-/**
- * "1 should-fix · 2 nits · 2 from other reviewers (1 blocking)", without what's zero, or our own
- * blocking ones, which have a badge.
- */
+/** "1 should-fix · 2 nits", without what's zero, or the blocking ones, which have a badge. */
 function otherCounts(findings: readonly Finding[]): string {
-  const own = findings.filter(isOwnFinding);
-  const shouldFix = own.filter((finding) => finding.severity === "should_fix").length;
-  const nits = own.filter((finding) => finding.severity === "nit").length;
-  const others = findings.length - own.length;
-  const blocking = findings.filter((finding) => isBlocking(finding) && !isOwnFinding(finding));
-  const severe = blocking.length > 0 ? ` (${blocking.length} blocking)` : "";
+  const shouldFix = findings.filter((finding) => finding.severity === "should_fix").length;
+  const nits = findings.filter((finding) => finding.severity === "nit").length;
   return [
     shouldFix > 0 ? `${shouldFix} should-fix` : "",
     nits > 0 ? `${nits} ${nits === 1 ? "nit" : "nits"}` : "",
-    others > 0 ? `${others} from other reviewers${severe}` : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -117,9 +108,7 @@ function PullRequests({ repo, pulls }: { repo: string; pulls: readonly PullReque
   return (
     <ul className="latest-runs">
       {pulls.slice(0, SHOWN).map((pull) => {
-        const blocking = pull.findings.filter(
-          (finding) => isBlocking(finding) && isOwnFinding(finding),
-        ).length;
+        const blocking = pull.findings.filter(isBlocking).length;
         const rest = otherCounts(pull.findings);
         return (
           <li key={pull.number}>

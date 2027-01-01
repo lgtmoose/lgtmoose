@@ -145,7 +145,10 @@ const shown = () => waitFor(() => expect(document.querySelector("[aria-busy]")).
 async function todos(): Promise<string[]> {
   await shown();
   return [...document.querySelectorAll(".todo li")].map((item) => {
-    const to = item.querySelector("a")?.getAttribute("href") ?? "Try again";
+    const to =
+      item.querySelector("a")?.getAttribute("href") ??
+      item.querySelector("button")?.textContent ??
+      "";
     return `${item.querySelector(".todo__what")?.textContent ?? ""} -> ${to}`;
   });
 }
@@ -296,13 +299,13 @@ describe("the Overview", () => {
       "changes requested, and every finding declined or closed since",
       { decision: "request_changes", blocking: 1, shouldFix: 0 },
       [],
-      "acme/api#7: its last review still holds approval, though no finding open now does.",
+      "acme/api#7: its last review still holds approval, though none of LGTMoose's own open findings do.",
     ],
     [
-      "held for should-fix findings, none of them open now but another reviewer's",
-      { decision: "comment", blocking: 0, shouldFix: 2 },
-      [["should_fix", { source: "human" }]],
-      "acme/api#7: its last review still holds approval, though no finding open now does.",
+      "held for a should-fix finding that isn't one of LGTMoose's, with a nit of its own open",
+      { decision: "comment", blocking: 0, shouldFix: 1 },
+      [["nit"]],
+      "acme/api#7: its last review still holds approval, though none of LGTMoose's own open findings do.",
     ],
     [
       "approved, and a should-fix finding reopened since",
@@ -342,16 +345,16 @@ describe("the Overview", () => {
   });
 
   it("sends someone where the findings are, and says which wait for a check", async () => {
-    const theirs = { source: "human", canAnswer: false };
     const claimed = { fixClaimedAt: "2026-12-02T00:00:00Z", fixClaimedBy: "ada" };
+    // A recheck looked at it, and it's still open.
+    const checked = { ...claimed, blocker: { reason: "still_present" } };
     const findings = [
       finding("blocking", "f1", { number: 4, ...claimed }),
       finding("blocking", "f2", { number: 4, ...claimed }),
       finding("blocking", "f3", { number: 4, ...claimed }),
-      finding("blocking", "f4", { number: 3 }),
-      finding("blocking", "f5", { number: 3, ...theirs }),
-      finding("blocking", "f6", { number: 2, ...theirs }),
-      finding("should_fix", "f7", { number: 2 }),
+      finding("blocking", "f4", { number: 3, ...claimed }),
+      finding("blocking", "f5", { number: 3, ...checked }),
+      finding("blocking", "f6", { number: 2, canAnswer: false }),
     ];
     stubAll({
       ...CALM,
@@ -361,11 +364,13 @@ describe("the Overview", () => {
     show();
     expect(await todos()).toEqual([
       "acme/api#4 has 3 blocking findings, marked fixed but not checked yet. -> /findings?repo=acme%2Fapi&pr=4",
-      "acme/api#3 has 1 blocking finding and 1 more from another reviewer. -> /findings?repo=acme%2Fapi&pr=3",
-      // A pull request's page lists only LGTMoose's own.
-      "acme/api#2 has 1 blocking finding from another reviewer. -> https://github.com/acme/api/pull/2",
+      "acme/api#3 has 2 blocking findings. -> /findings?repo=acme%2Fapi&pr=3",
+      "acme/api#2 has 1 blocking finding. -> /findings?repo=acme%2Fapi&pr=2",
     ]);
-    expect(screen.getByRole("link", { name: /^See its page: / })).toBeTruthy();
+    for (const name of ["See its page: acme/api#4", "Fix or answer: acme/api#3"]) {
+      expect(screen.getByRole("link", { name })).toBeTruthy();
+    }
+    expect(screen.getByRole("link", { name: "See what to fix: acme/api#2" })).toBeTruthy();
   });
 
   it("still lists an unfinished review after a run that only answered someone", async () => {
@@ -542,6 +547,68 @@ describe("the Overview", () => {
     stubAll();
     show({ ...MEMBER, writeRepos: 0 });
     expect((await lines()).filter((line) => line.includes("learning"))).toEqual([]);
+  });
+
+  it("asks only an organization's owner to approve its own learnings", async () => {
+    const wide = (id: string, org: string) => learning({ id, org, repo: undefined });
+    const learnings = [wide("l1", "Acme"), wide("l2", "other")];
+    stubAll({ ...CALM, "GET /api/learnings?status=pending": { body: { learnings } } });
+    show();
+    expect(await lines()).toEqual(["1 learning waits for approval."]);
+    cleanup();
+    show(MEMBER);
+    expect(await lines()).toEqual([]);
+    expect(screen.getByText("Nothing needs you right now.")).toBeTruthy();
+  });
+
+  const AT = ["2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z"] as const;
+  it.each<[string, object, string[]]>([
+    ["refused", { lastUse: { outcome: "refused" } }, ["were refused at their last use."]],
+    [
+      "refused, stored before that use",
+      { lastUse: { outcome: "refused" }, storedAt: AT[0], lastUsedAt: AT[1] },
+      ["were refused at their last use."],
+    ],
+    [
+      "refused, and replaced since",
+      { lastUse: { outcome: "refused" }, storedAt: AT[1], lastUsedAt: AT[0] },
+      [],
+    ],
+    ["refused, and removed since", { lastUse: { outcome: "refused" }, token: "none" }, []],
+    ["failed", { lastUse: { outcome: "failed" } }, []],
+    ["at a limit", { lastUse: { outcome: "limit", reason: "weekly_limit" } }, []],
+    ["fell back", { lastUse: { outcome: "fell-back", fellBackTo: "bedrock" } }, []],
+  ])("lists credentials only when new ones would fix them: %s", async (_, state, says) => {
+    const person = CONTRIBUTORS.rows[0];
+    const rows = [
+      { ...person, credentials: [{ ...person?.credentials[0], lastUsedAt: AT[1], ...state }] },
+    ];
+    stubAll({ ...CALM, "GET /api/contributors": { body: { ...CONTRIBUTORS, rows } } });
+    show();
+    expect(await lines()).toEqual(says.map((one) => `Your claude credentials ${one}`));
+  });
+
+  it.each([
+    ["an owner", OWNER, "Your organization's model key needs a look. -> /settings"],
+    [
+      "a member, who can't change it",
+      MEMBER,
+      "Your organization's model key needs a look. Only an owner can update it. -> ",
+    ],
+  ])("isn't calm while a model key has a problem, for %s", async (_who, me, line) => {
+    const alert = {
+      credentialId: "c1",
+      kind: "anthropic_api_key" as const,
+      reason: "The key was refused.",
+      fallbackToPool: false,
+      paused: true,
+      updatedAt: AT[0],
+    };
+    stubAll(CALM);
+    show({ ...me, byoAlerts: [alert] });
+    expect(await todos()).toEqual([line]);
+    expect(screen.queryByText("Nothing needs you right now.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   describe("the spend, for an owner and for anyone else (NIC-1505)", () => {

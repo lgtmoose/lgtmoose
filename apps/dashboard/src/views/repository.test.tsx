@@ -74,7 +74,7 @@ describe("a repository's page", () => {
         finding(3, { severity: "blocking" }),
         finding(1),
         finding(1, { severity: "nit" }),
-        finding(1, { source: "human", severity: "blocking" }),
+        finding(1, { severity: "blocking" }),
         finding(2, { createdAt: DAY(9) }),
       ],
       [
@@ -87,7 +87,7 @@ describe("a repository's page", () => {
     );
     expect(pulls()).toEqual([
       "#31 blocking",
-      "#1 · 1 should-fix · 1 nit · 1 from other reviewers (1 blocking)",
+      "#1 · 1 should-fix · 1 nit1 blocking",
       "#2 · 1 should-fix",
       "#8running",
       "#6turned away: waiting for CI",
