@@ -508,7 +508,7 @@ export function Findings({
         columns={columns}
         defaultSort="-severity"
         card={onePr ? card : undefined}
-        empty="No open findings."
+        empty={onePr ? "None of LGTMoose's own findings are open." : "No open findings."}
       />
       {onePr && runs !== undefined ? <LatestRuns repo={repo} pr={pr} runs={runs} /> : undefined}
     </>

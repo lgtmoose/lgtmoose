@@ -55,6 +55,9 @@ const unfinished = (run: Run): boolean =>
   ["queued", "running", "failed"].includes(run.status) ||
   (run.status === "turned_away" && WAITING.includes(run.turnedAway));
 
+/** When a run started, or was queued: what its row in the latest runs says. */
+const startOf = (run: Run): string => run.startedAt ?? run.createdAt;
+
 interface PullRequest {
   number: number;
   findings: Finding[];
@@ -85,7 +88,8 @@ function pullRequestsOf(findings: readonly Finding[], runs: readonly Run[]): Pul
     if (!unfinished(run) && !pulls.has(run.number)) continue;
     const one = pull(run.number);
     if (unfinished(run)) one.unfinished = run;
-    if (run.createdAt > one.at) one.at = run.createdAt;
+    const at = startOf(run);
+    if (at > one.at) one.at = at;
   }
   const blocking = (one: PullRequest) => one.findings.filter(isBlocking).length;
   return [...pulls.values()].sort(
@@ -95,16 +99,21 @@ function pullRequestsOf(findings: readonly Finding[], runs: readonly Run[]): Pul
 
 const isBlocking = (finding: Finding): boolean => finding.severity === "blocking";
 
-/** "1 should-fix · 2 nits · 1 from other reviewers", without the blocking ones or what's zero. */
+/**
+ * "1 should-fix · 2 nits · 2 from other reviewers (1 blocking)", without what's zero, or our own
+ * blocking ones, which have a badge.
+ */
 function otherCounts(findings: readonly Finding[]): string {
   const own = findings.filter(isOwnFinding);
   const shouldFix = own.filter((finding) => finding.severity === "should_fix").length;
   const nits = own.filter((finding) => finding.severity === "nit").length;
   const others = findings.length - own.length;
+  const blocking = findings.filter((finding) => isBlocking(finding) && !isOwnFinding(finding));
+  const severe = blocking.length > 0 ? ` (${blocking.length} blocking)` : "";
   return [
     shouldFix > 0 ? `${shouldFix} should-fix` : "",
     nits > 0 ? `${nits} ${nits === 1 ? "nit" : "nits"}` : "",
-    others > 0 ? `${others} from other reviewers` : "",
+    others > 0 ? `${others} from other reviewers${severe}` : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -142,10 +151,13 @@ function PullRequests({ repo, pulls }: { repo: string; pulls: readonly PullReque
   );
 }
 
+const spentOn = (repo: string, spend: Spend | undefined) =>
+  spend?.repos.find((entry) => entry.repo.toLowerCase() === repo.toLowerCase());
+
 /** The repository's estimated spend this month, against its cap. */
 function Spent({ repo, spend }: { repo: string; spend: Spend | undefined }): ReactNode {
   if (spend === undefined) return <span className="muted">Couldn&apos;t load</span>;
-  const spent = spend.repos.find((entry) => entry.repo.toLowerCase() === repo.toLowerCase());
+  const spent = spentOn(repo, spend);
   if (spent === undefined) return <span className="muted">Nothing yet</span>;
   const cap = spend.caps.perRepoMonthlyUsd;
   if (cap === undefined) return money(spent.usd);
@@ -181,9 +193,20 @@ export function Repository({
         {blocking === findings.length ? atLeast(blocking) : count(blocking)}
       </LocalLink>,
     ],
-    ["Last run", <Ago iso={runs[0]?.createdAt} />],
-    ["Spent this month", <Spent repo={repo} spend={spend} />],
+    ["Last run", <Ago iso={runs[0] && startOf(runs[0])} />],
+    ["Estimated spend this month", <Spent repo={repo} spend={spend} />],
   ];
+  const description = [
+    pulls.length > 0
+      ? "This page can't tell which are merged, so merged ones can still be listed."
+      : "",
+    // An outdated finding isn't in the list of open ones, and can still hold approval.
+    runs.length > 0
+      ? "Something not listed here, such as an outdated security finding, can hold approval too: see the pull request's own page."
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
     <>
       <PageHeader title={repo} />
@@ -195,14 +218,16 @@ export function Repository({
           </div>
         ))}
       </dl>
+      {spend?.caps.perRepoMonthlyUsd === undefined ||
+      spentOn(repo, spend) === undefined ? undefined : (
+        <p className="muted">
+          Other spend caps can stop its reviews too, such as a lower one in its{" "}
+          <code>.lgtmoose.yaml</code>, which the dashboard doesn&apos;t show.
+        </p>
+      )}
       <Section
         title="Pull requests with open findings or unfinished reviews"
-        {...(pulls.length === 0
-          ? {}
-          : {
-              description:
-                "This page can't tell which are merged, so merged ones can still be listed.",
-            })}
+        {...(description === "" ? {} : { description })}
       >
         {pulls.length === 0 ? (
           <p className="muted">None.</p>

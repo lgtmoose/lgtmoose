@@ -87,7 +87,7 @@ describe("a repository's page", () => {
     );
     expect(pulls()).toEqual([
       "#31 blocking",
-      "#1 · 1 should-fix · 1 nit · 1 from other reviewers",
+      "#1 · 1 should-fix · 1 nit · 1 from other reviewers (1 blocking)",
       "#2 · 1 should-fix",
       "#8running",
       "#6turned away: waiting for CI",
@@ -120,12 +120,34 @@ describe("a repository's page", () => {
       "/findings?repo=Acme%2FAPI&severity=blocking",
     );
     expect(fact("Last run")).toBe("—");
-    expect(fact("Spent this month")).toBe("$5.00 of $20.00 (25%)");
+    expect(fact("Estimated spend this month")).toBe("$5.00 of $20.00 (25%)");
     cleanup();
     show([], [], { ...SPEND, repos: [] });
-    expect(fact("Spent this month")).toBe("Nothing yet");
+    expect(fact("Estimated spend this month")).toBe("Nothing yet");
     expect(screen.getByText("None.")).toBeTruthy();
     expect(screen.queryByText(/merged/)).toBeNull();
+  });
+
+  it("says what else can hold approval or stop its reviews", () => {
+    show([], [run(1)]);
+    expect(pulls()).toEqual([]);
+    expect(screen.getByText(/^Something not listed here, such as an outdated/)).toBeTruthy();
+    expect(screen.getByText(/^Other spend caps can stop its reviews too/)).toBeTruthy();
+    cleanup();
+    show([], [], { ...SPEND, caps: {} });
+    expect(screen.queryByText(/can hold approval too|Other spend caps/)).toBeNull();
+  });
+
+  it("dates the last run as the list of runs does", () => {
+    show([], [run(1, { createdAt: DAY(1), startedAt: DAY(2), status: "failed" })]);
+    const shown = section(/^Latest runs$/).getByRole("listitem");
+    const date = shown.querySelector("time")?.textContent;
+    expect(fact("Last run")).toBe(date);
+    expect(
+      section(/^Pull requests/)
+        .getByRole("listitem")
+        .querySelector("time")?.textContent,
+    ).toBe(date);
   });
 
   it("says where its lists stop", () => {
