@@ -6,6 +6,8 @@ The database holds the people list, the turn queue, the tool gateway's runs and 
 
 A restore builds a new database from a snapshot. The stack then moves every function to it and deletes the current database, keeping a final snapshot of it. Nothing is copied into the current database.
 
+This page is for AWS. Under Docker Compose, see [Restoring a backup](coworker-self-hosting.md#restoring-a-backup).
+
 ## 1. Pause the coworker
 
 In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait as long as the turn worker's timeout, the larger of `coworker.caps.maxSeconds` and 120 seconds, plus the stack's one-minute margin (`WORKER_TIMEOUT_MARGIN_SECONDS`), so no turn or approved write is still running.
