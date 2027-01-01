@@ -80,6 +80,9 @@ const CARDS = {
   },
 } satisfies Record<CardId, CardText>;
 
+const sameIds = (ids: ReadonlySet<string>, list: readonly string[]): boolean =>
+  ids.size === list.length && list.every((id) => ids.has(id));
+
 /**
  * The organization's cards, by the section of Settings each is in; none without `initial`. They
  * share one state, since every save answers with all of it, and one is saved at a time.
@@ -97,7 +100,13 @@ export function useOrgSettings({
   const [repoEnabled, setRepoEnabled] = useState<Record<string, boolean>>({});
   /** The ones sent by a save whose answer was lost: to send again, whatever is stored. */
   const [keptRepos, setKeptRepos] = useState<ReadonlySet<string>>(new Set());
-  const [packsDraft, setPacksDraft] = useState<ReadonlySet<string>>();
+  /** The packs picked, and the list they were picked from: another card's save can load a newer one. */
+  const [packsDraft, setPacksDraft] = useState<{
+    from: readonly string[];
+    picked: ReadonlySet<string>;
+  }>();
+  /** The lists sent by saves whose answer was lost: any of them may be the stored one by now. */
+  const [lostPacks, setLostPacks] = useState<readonly ReadonlySet<string>[]>([]);
   const [linearApiKey, setLinearApiKey] = useState("");
   const [linearTeamKeys, setLinearTeamKeys, teamKeysEdited] = useDraft(
     (state?.tickets.linear.teamKeys ?? []).join(", "),
@@ -124,11 +133,9 @@ export function useOrgSettings({
   const [refused, setRefused] = useState<Partial<Record<CardId, { text: string }>>>({});
 
   if (state === undefined) return undefined;
-  const selectedPacks = packsDraft ?? new Set(state.selectedRulePacks);
-  const packsEdited =
-    packsDraft !== undefined &&
-    (packsDraft.size !== state.selectedRulePacks.length ||
-      state.selectedRulePacks.some((id) => !packsDraft.has(id)));
+  const loadedPacks = packsDraft?.from ?? state.selectedRulePacks;
+  const selectedPacks = packsDraft?.picked ?? new Set(loadedPacks);
+  const packsEdited = lostPacks.length > 0 || !sameIds(selectedPacks, loadedPacks);
   const changedRepos = state.repositories.flatMap(({ repo, enabled }) => {
     const wanted = repoEnabled[repo] ?? enabled;
     return wanted === enabled && !keptRepos.has(repo) ? [] : [{ repo, enabled: wanted }];
@@ -191,15 +198,52 @@ export function useOrgSettings({
     }
   }
 
-  async function saveRulePacks(): Promise<void> {
+  async function saveRulePacks(was: readonly string[] = loadedPacks): Promise<void> {
     forget("packs");
     setBusyKey("rulepacks");
     setPackMsg("");
+    /** It may have been stored all the same: what's ticked now stays to send. */
+    const keep = () => {
+      setLostPacks((now) => [...now, selectedPacks]);
+      setPacksDraft({ from: loadedPacks, picked: selectedPacks });
+    };
     try {
       const res = await post("/api/org/settings/rule-packs", {
         rulepacks: [...selectedPacks],
+        was,
       });
+      if (res.status === 409 && Array.isArray(res.body.rulepacks)) {
+        const stored = res.body.rulepacks as string[];
+        // This page's own earlier save, whose answer was lost: nobody else's change to show.
+        if (!sameIds(new Set(was), stored) && lostPacks.some((lost) => sameIds(lost, stored))) {
+          setState((now) => now && { ...now, selectedRulePacks: stored });
+          await saveRulePacks(stored);
+          return;
+        }
+        // The stored list, with what was ticked or unticked here, since the page loaded or since a
+        // save whose answer was lost, done to it.
+        const before = [new Set(loadedPacks), ...lostPacks];
+        const changed = (id: string) =>
+          before.some((list) => list.has(id) !== selectedPacks.has(id));
+        const mine = new Set(
+          [...new Set([...stored, ...selectedPacks])].filter((id) =>
+            changed(id) ? selectedPacks.has(id) : stored.includes(id),
+          ),
+        );
+        setState((now) => now && { ...now, selectedRulePacks: stored });
+        setPacksDraft({ from: stored, picked: mine });
+        setLostPacks([]);
+        refuse(
+          "packs",
+          setPackMsg,
+          sameIds(mine, stored)
+            ? "The rule packs were changed since this page loaded. This is the list now, and it has all your changes."
+            : "The rule packs were changed since this page loaded, so yours weren't saved. This is the new list with your changes. Save again to keep them.",
+        );
+        return;
+      }
       if (res.status >= 400) {
+        if (res.status >= 500) keep();
         refuse(
           "packs",
           setPackMsg,
@@ -210,9 +254,13 @@ export function useOrgSettings({
       const next = res.body.state as OrgSettingsState | undefined;
       if (next !== undefined) setState(next);
       setPacksDraft(undefined);
+      setLostPacks([]);
       setPackMsg("Saved default rule packs.");
     } catch (error) {
-      await changeFailed(error, (why) => refuse("packs", setPackMsg, why));
+      await changeFailed(error, (why) => {
+        keep();
+        refuse("packs", setPackMsg, why);
+      });
     } finally {
       setBusyKey(undefined);
     }
@@ -434,7 +482,7 @@ export function useOrgSettings({
                         const next = new Set(selectedPacks);
                         if (isChecked) next.add(pack.id);
                         else next.delete(pack.id);
-                        setPacksDraft(next);
+                        setPacksDraft({ from: loadedPacks, picked: next });
                       }}
                     />
                     <span>

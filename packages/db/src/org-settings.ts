@@ -382,7 +382,11 @@ export interface TenantSpendLimitsInput {
   overageEnabled?: boolean | undefined;
 }
 
-/** Updates monthly / per-repo / overage USD caps and opt-in overage toggle inside `tenants.limits`, syncing active pool row. */
+/**
+ * Updates monthly / per-repo / overage USD caps and opt-in overage toggle inside `tenants.limits`,
+ * syncing active pool row. One statement changes only the limits given, so two saves at the same
+ * instant both keep theirs.
+ */
 export async function updateTenantSpendLimits<
   TQueryResult extends PgQueryResultHKT,
   TSchema extends Record<string, unknown>,
@@ -396,38 +400,26 @@ export async function updateTenantSpendLimits<
   const { DEFAULT_OVERAGE_UNIT_PRICE_USD, overageUnitsFromCapUsd } =
     await import("@lgtmoose/config");
   const client = db as unknown as AnyPgDb;
-  const [existing] = await client
-    .select({ plan: tenants.plan, limits: tenants.limits })
-    .from(tenants)
-    .where(eq(tenants.id, tenantId))
-    .limit(1);
-  if (existing === undefined) return undefined;
 
-  const nextLimits: Record<string, unknown> = { ...existing.limits };
-  const applyField = (
-    key: "monthlyUsd" | "perRepoMonthlyUsd" | "overageCapUsd",
-    val: number | null | undefined,
-  ) => {
-    if (val === undefined) return;
+  const set: Record<string, number | boolean> = {};
+  let limits = sql`${tenants.limits}`;
+  for (const key of ["monthlyUsd", "perRepoMonthlyUsd", "overageCapUsd"] as const) {
+    const val = input[key];
+    if (val === undefined) continue;
     if (val === null) {
-      delete nextLimits[key];
-      return;
+      limits = sql`${limits} - ${key}::text`;
+      continue;
     }
     if (!Number.isFinite(val) || val < 0) {
       throw new RangeError(`${key} must be a finite non-negative number.`);
     }
-    nextLimits[key] = Math.round(val * 100) / 100;
-  };
-  applyField("monthlyUsd", input.monthlyUsd);
-  applyField("perRepoMonthlyUsd", input.perRepoMonthlyUsd);
-  applyField("overageCapUsd", input.overageCapUsd);
-  if (input.overageEnabled !== undefined) {
-    nextLimits.overageEnabled = input.overageEnabled;
+    set[key] = Math.round(val * 100) / 100;
   }
+  if (input.overageEnabled !== undefined) set.overageEnabled = input.overageEnabled;
 
   const [updated] = await client
     .update(tenants)
-    .set({ limits: nextLimits, updatedAt: now })
+    .set({ limits: sql`(${limits}) || ${JSON.stringify(set)}::jsonb`, updatedAt: now })
     .where(eq(tenants.id, tenantId))
     .returning({ plan: tenants.plan, limits: tenants.limits });
 
@@ -436,30 +428,29 @@ export async function updateTenantSpendLimits<
     (input.overageEnabled !== undefined || input.overageCapUsd !== undefined)
   ) {
     const period = getBillingPeriodKey(now);
-    const overageCapUsd =
-      typeof nextLimits.overageCapUsd === "number" && Number.isFinite(nextLimits.overageCapUsd)
-        ? nextLimits.overageCapUsd
-        : undefined;
-    const overageUnitsCap =
-      overageCapUsd === undefined
-        ? null
-        : overageUnitsFromCapUsd(overageCapUsd, DEFAULT_OVERAGE_UNIT_PRICE_USD).toFixed(4);
     try {
-      await withTenant(db as unknown as Database, tenantId, (tx) =>
-        tx
+      await withTenant(db as unknown as Database, tenantId, async (tx) => {
+        // Read again, locked: of two saves, the one that syncs last writes what's stored by then.
+        const [stored] = await tx
+          .select({ limits: tenants.limits })
+          .from(tenants)
+          .where(eq(tenants.id, tenantId))
+          .for("no key update");
+        const { overageCapUsd, overageEnabled } = (stored ?? updated).limits;
+        const overageUnitsCap =
+          typeof overageCapUsd === "number" && Number.isFinite(overageCapUsd)
+            ? overageUnitsFromCapUsd(overageCapUsd, DEFAULT_OVERAGE_UNIT_PRICE_USD).toFixed(4)
+            : null;
+        await tx
           .update(tenantPoolAllowances)
-          .set({
-            overageEnabled: nextLimits.overageEnabled === true,
-            overageUnitsCap,
-            updatedAt: now,
-          })
+          .set({ overageEnabled: overageEnabled === true, overageUnitsCap, updatedAt: now })
           .where(
             and(
               eq(tenantPoolAllowances.tenantId, tenantId),
               eq(tenantPoolAllowances.billingPeriod, period),
             ),
-          ),
-      );
+          );
+      });
     } catch (error) {
       if (!isPermissionDenied(error)) throw error;
     }

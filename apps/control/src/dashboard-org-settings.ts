@@ -145,6 +145,8 @@ const repositoriesSchema = z
 const rulePacksSchema = z
   .object({
     rulepacks: z.array(z.string().trim().min(1).max(64)).min(1).max(20),
+    /** The list the page loaded: nothing is saved when another one is stored by now. */
+    was: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
   })
   .strict();
 
@@ -225,13 +227,20 @@ export function resolveBillingPortalUrl(raw: string | undefined): string | undef
 }
 
 function readStoredRulePacks(rows: readonly { key: string; value: unknown }[]): string[] {
-  const row = rows.find((item) => item.key === SETTING_RULEPACKS);
-  if (row === undefined || !Array.isArray(row.value)) {
-    return [...MANDATORY_RULE_PACKS];
-  }
-  const ids = row.value.filter((entry): entry is string => typeof entry === "string");
+  return rulePacksOf(rows.find((item) => item.key === SETTING_RULEPACKS)?.value);
+}
+
+/** The rule packs a stored value stands for; the mandatory ones when nothing valid is stored. */
+function rulePacksOf(value: unknown): string[] {
+  if (!Array.isArray(value)) return [...MANDATORY_RULE_PACKS];
+  const ids = value.filter((entry): entry is string => typeof entry === "string");
   const normalized = normalizeSelectedRulePacks(ids);
   return normalized.ok ? normalized.rulepacks : [...MANDATORY_RULE_PACKS];
+}
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  const [one, other] = [new Set(a), new Set(b)];
+  return one.size === other.size && [...one].every((id) => other.has(id));
 }
 
 export interface DrizzleOrgSettingsServiceDeps {
@@ -395,13 +404,23 @@ export function drizzleOrgSettingsService(deps: DrizzleOrgSettingsServiceDeps): 
         return json(400, { error: `Unknown rule pack(s): ${normalized.unknown.join(", ")}` });
       }
 
+      const { was } = parsed.data;
+      const conflict: { rulepacks?: string[] } = {};
       const changed = await deps.settings.change(
         SETTING_RULEPACKS,
         normalized.rulepacks,
         { login: context.session.login, source: "session" },
-        () => undefined,
+        (_overrides, _stored, before) => {
+          const stored = rulePacksOf(before);
+          if (was === undefined || sameIds(was, stored)) return undefined;
+          conflict.rulepacks = stored;
+          return "The rule packs were changed since this page loaded.";
+        },
       );
       if ("refused" in changed) {
+        if (conflict.rulepacks !== undefined) {
+          return json(409, { error: changed.refused, rulepacks: conflict.rulepacks });
+        }
         return json(400, { error: changed.refused });
       }
       deps.log("org settings rulepacks saved", {
