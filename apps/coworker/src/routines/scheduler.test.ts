@@ -9,6 +9,7 @@ import {
   routineHeaderText,
   routineIdOfHeader,
   RUN_BUDGET_MS,
+  routineStoppedText,
   startDueRoutines,
   type SchedulerDeps,
 } from "./scheduler.js";
@@ -39,6 +40,7 @@ function deps(
     failPost?: boolean | "gone";
     failWake?: boolean;
     failPause?: boolean;
+    failDm?: boolean;
     /** What each routine has spent this month (NIC-1978). */
     spentUsd?: Record<number, number>;
     /** The coworker's own monthly cap is reached (NIC-2138). */
@@ -102,6 +104,10 @@ function deps(
       posts += 1;
       log.push(`post ${channelId} ${text}`);
       return `900.${String(posts)}`;
+    },
+    tellCreator: async (routine, text) => {
+      log.push(`dm ${routine.createdBy} ${text}`);
+      if (options.failDm) throw new Error("Slack is down");
     },
     enqueue: async (job, eventId) => {
       jobs.push({ job, eventId });
@@ -270,6 +276,21 @@ describe("the routine scheduler (NIC-1961)", () => {
     expect(log).toContain(`pause 7 ${CHANNEL_GONE_REASON}`);
     expect(jobs).toEqual([]);
   });
+
+  it.each([false, true])(
+    "tells the creator once that the routine stopped, and goes on when that fails: %s (NIC-2704)",
+    async (failDm) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const routine = due(7);
+      const { deps: d, log } = deps([routine], { failPost: "gone", failDm });
+      expect(await startDueRoutines(d)).toMatchObject({ failed: 0, paused: 1 });
+      const told = log.filter((line) => line.startsWith("dm "));
+      expect(told).toEqual([`dm ${routine.createdBy} ${routineStoppedText(routine)}`]);
+      expect(told[0]).toContain(`I can't post in <#${routine.channelId}>`);
+      expect(warn).toHaveBeenCalledTimes(failDm ? 1 : 0);
+      warn.mockRestore();
+    },
+  );
 
   it("counts the run as failed when its gone channel's routine can't be paused", async () => {
     const { deps: d } = deps([due(7)], { failPost: "gone", failPause: true });

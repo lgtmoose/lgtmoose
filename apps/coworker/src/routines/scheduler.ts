@@ -36,6 +36,8 @@ export interface SchedulerDeps {
   readonly channelOn: (channelId: string) => Promise<boolean>;
   /** Posts the routine's header in its channel and resolves with the message's id (`ts`). */
   readonly postHeader: (channelId: string, text: string) => Promise<string>;
+  /** Sends the routine's creator a DM. */
+  readonly tellCreator: (routine: Routine, text: string) => Promise<void>;
   /** Queues the routine's run on the turn queue (`TurnQueue.enqueue`). */
   readonly enqueue: (job: TurnJob, eventId: string) => Promise<unknown>;
   /** Wakes a worker to run what was queued. */
@@ -86,6 +88,12 @@ export function routineCappedText(routine: Routine): string {
   return `*Routine ${String(routine.id)}* has stopped for this month: it has reached its monthly spend cap. <@${routine.createdBy}>, it runs again on its schedule from the 1st (UTC), or sooner if \`coworker.routineMonthlyCapUsd\` is raised.`;
 }
 
+/** What a routine's creator is told by DM when it is paused because its channel is gone (NIC-2704). */
+export function routineStoppedText(routine: Routine): string {
+  const where = routine.channelId.startsWith("D") ? "its DM" : `<#${routine.channelId}>`;
+  return `*Routine ${String(routine.id)}* has stopped, and won't start again by itself: I can't post in ${where}. \`/coworker routine list\` still shows what it asks. To have it again, make sure I'm in the channel and may post there, then an admin adds it again with \`/coworker routine add\` and deletes this one.`;
+}
+
 /** The routine a header names (`routineHeaderText`), or undefined for any other text (NIC-1960). */
 export function routineIdOfHeader(text: string): number | undefined {
   const match = /^\*Routine (\d{1,15})\*: /.exec(text);
@@ -120,7 +128,7 @@ export function nextRunOf(routine: Routine, now: Date): Date | undefined {
  * Any other run that fails to post or queue is logged and not retried: the routine's next run is
  * on time.
  * One whose channel Slack says the bot can never post in (`channelGone`) pauses its routine
- * instead (NIC-1962).
+ * instead (NIC-1962), and its creator is told by DM (NIC-2704). A DM that fails is only logged.
  * Once anything is queued, it wakes a worker; a wake-up that can't be sent throws. The kill switch
  * is read before the claim, so a failed read claims nothing. The worker runs the job as a turn: admission, the
  * creator's rights, the spend cap and the audience check apply then (NIC-1959).
@@ -194,7 +202,8 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
 /** Pauses a routine whose channel is gone; false, so the run counts as failed, if it can't. */
 async function pauseGone(deps: SchedulerDeps, routine: DueRoutine): Promise<boolean> {
   try {
-    await deps.store.pause(routine.id, CHANNEL_GONE_REASON);
+    // Already paused, as by the same pass's twin: its creator was told then.
+    if (!(await deps.store.pause(routine.id, CHANNEL_GONE_REASON))) return true;
   } catch {
     return false;
   }
@@ -202,6 +211,14 @@ async function pauseGone(deps: SchedulerDeps, routine: DueRoutine): Promise<bool
     routine: routine.id,
     channel: routine.channelId,
   });
+  try {
+    await deps.tellCreator(routine, routineStoppedText(routine));
+  } catch (error) {
+    console.warn("coworker: couldn't tell a routine's creator that it stopped", {
+      routine: routine.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   return true;
 }
 
