@@ -18,6 +18,7 @@ import {
   until,
   DECLINE_REASON_LIMIT,
   MAX_PR_NUMBER,
+  SETTINGS_SECTIONS,
   answerRefusal,
   answerState,
   authLabel,
@@ -286,6 +287,19 @@ describe("the Settings page (NIC-1408)", () => {
   it("has its own route", () => {
     expect(parseRoute("/settings")).toEqual({ page: "settings" });
     expect(routePath({ page: "settings" })).toBe("/settings");
+  });
+
+  it("has an address for each section, and none for a section there isn't", () => {
+    for (const section of SETTINGS_SECTIONS) {
+      const path = `/settings?section=${section}`;
+      expect(routePath({ page: "settings", section })).toBe(path);
+      expect(parseRoute(path)).toEqual({ page: "settings", section });
+      expect(parseRoute(`#${path}`)).toEqual({ page: "settings", section });
+      expect(signInHref(path)).toBe(`/api/auth/login?next=${encodeURIComponent(path)}`);
+    }
+    for (const unknown of ["nope", "", "Spend", "toString"]) {
+      expect(parseRoute(`/settings?section=${unknown}`)).toEqual({ page: "settings" });
+    }
   });
 
   it("reads a list setting's values from typed text, comma-separated", () => {

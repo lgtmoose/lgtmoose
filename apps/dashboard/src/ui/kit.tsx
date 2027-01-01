@@ -248,18 +248,16 @@ export function Badge({
 
 /** A raised panel with an optional heading and description. */
 export function Card({
-  id,
   title,
   description,
   children,
 }: {
-  id?: string;
   title?: string;
   description?: string;
   children: ReactNode;
 }): ReactNode {
   return (
-    <section className="card" {...(id === undefined ? {} : { id })}>
+    <section className="card">
       {title === undefined ? undefined : (
         <header className="card__header">
           <h2 className="card__title">{title}</h2>

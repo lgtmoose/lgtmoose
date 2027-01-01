@@ -10,6 +10,7 @@ import { when } from "../format.js";
 import { usePage } from "../page.js";
 import type { RepoSummary, VerifyEnvironment, VerifyEnvironmentsView } from "../types.js";
 import { Button, Card, TextField } from "../ui/kit.js";
+import { useFormState } from "./settings-sections.js";
 
 /**
  * Verify environments in Settings (NIC-1875): a repository's named environments that verify runs
@@ -233,6 +234,12 @@ function SaveEnvironmentForm({
   const [dotenv, setDotenv] = useState("");
   const [problem, setProblem] = useState("");
 
+  useFormState(
+    environment.trim() !== "" ||
+      dotenv.trim() !== "" ||
+      rows.some((row) => row.name.trim() !== "" || row.value !== ""),
+  );
+
   const setRow = (index: number, row: Row) =>
     setRows((now) => now.map((each, at) => (at === index ? row : each)));
 
@@ -446,6 +453,8 @@ function SaveVariableForm({
   useEffect(() => {
     if (preset !== undefined) document.getElementById("verify-var-value")?.focus();
   }, [preset]);
+
+  useFormState(environment.trim() !== "" || name.trim() !== "" || value !== "");
 
   const changeKind = (next: VariableKind) => {
     setKind(next);
@@ -713,6 +722,7 @@ function EnvironmentsPanel({
   const [sending, setSending] = useState(false);
   const busy = sending || other !== undefined;
   const [notice, setNotice] = useState<Notice>();
+  useFormState(false, notice?.ok === false ? notice : undefined);
   // Which form the notice goes under: a variable's (also for its row's buttons) or the
   // whole environment's, where it was before NIC-1910.
   const [noticeAt, setNoticeAt] = useState<"variable" | "environment">("environment");
@@ -1030,7 +1040,6 @@ export function VerifyEnvironmentsSection({
 
   return (
     <Card
-      id="settings-verify-envs"
       title="Verify environments"
       description="The variables a verify run starts a pull request's app with, per repository. Settings are public and shown with their values; secret values are sent once and can't be read back, so only their names are shown."
     >

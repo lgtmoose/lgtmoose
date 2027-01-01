@@ -808,7 +808,7 @@ describe("verify environments", () => {
     });
   });
 
-  it("is in Settings for an owner, with a jump link", () => {
+  it("is in Settings for an owner, with a link", () => {
     renderPage(
       <SettingsPage
         settings={[]}
@@ -818,7 +818,7 @@ describe("verify environments", () => {
       />,
     );
     const toc = screen.getByRole("navigation", { name: "Settings sections" });
-    expect(within(toc).getByRole("button", { name: "Verify environments" })).toBeTruthy();
+    expect(within(toc).getByRole("link", { name: "Verify environments" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Verify environments" })).toBeTruthy();
   });
 });

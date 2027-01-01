@@ -446,6 +446,135 @@ describe("the router", () => {
   });
 });
 
+describe("the sections of Settings", () => {
+  const CAP = "budgets.monthlyUsd";
+  const setting = (key: string, value: unknown) => ({
+    key,
+    value,
+    source: "file",
+    default: null,
+    description: "",
+  });
+  const tenants = [
+    { tenantId: "tenant-a", login: "acme", role: "owner" },
+    { tenantId: "tenant-b", login: "beta", role: "owner" },
+  ];
+  /** An owner of two organizations at an address of Settings; what was asked for is in `sent`. */
+  async function at(address: string) {
+    let active = "tenant-a";
+    const sent = stubApi({
+      "GET /api/me": () => ({
+        body: {
+          ...ME,
+          ownerOrgs: ["acme"],
+          multiTenant: true,
+          activeTenantId: active,
+          activeRole: "owner",
+          tenants,
+        },
+      }),
+      "GET /api/settings": {
+        body: { settings: [setting(CAP, 100), setting("shadow", true)] },
+      },
+      "POST /api/tenant": ({ body }) => {
+        active = (body as { tenantId: string }).tenantId;
+        return { body: {} };
+      },
+    });
+    vi.stubGlobal("scrollTo", () => undefined);
+    window.history.replaceState(null, "", address);
+    start();
+    await screen.findByRole("navigation", { name: "Settings sections" });
+    return sent;
+  }
+  const field = () => screen.getByRole("spinbutton") as HTMLInputElement;
+  const shown = () =>
+    screen.getByRole("region", { name: /^(?!Notifications)/ }).getAttribute("aria-label");
+  const section = (name: RegExp) =>
+    fireEvent.click(
+      within(screen.getByRole("navigation", { name: "Settings sections" })).getByRole("link", {
+        name,
+      }),
+    );
+  /** The browser's own Back and Forward. */
+  const step = async (by: 1 | -1) => {
+    const moved = new Promise((resolve) =>
+      window.addEventListener("popstate", resolve, { once: true }),
+    );
+    await act(async () => {
+      window.history.go(by);
+      await moved;
+    });
+  };
+
+  it("open at their address, and keep unsaved edits through links, Back and Forward", async () => {
+    const sent = await at("/settings?section=spend");
+    expect(shown()).toBe("Spend");
+    expect(document.title).toBe("Spend · Settings · LGTMoose");
+    const asked = sent.length;
+    fireEvent.change(field(), { target: { value: "250" } });
+
+    section(/^Reviews/);
+    expect(window.location.search).toBe("?section=reviews");
+    expect(shown()).toBe("Reviews");
+    await step(-1);
+    expect(shown()).toBe("Spend");
+    expect(field().value).toBe("250");
+    await step(1);
+    expect(shown()).toBe("Reviews");
+    expect(document.title).toBe("Reviews · Settings · LGTMoose");
+    await step(-1);
+    expect(field().value).toBe("250");
+
+    // The menu's own link, with no section: the first one.
+    fireEvent.click(nav.querySelector('a[href="/settings"]')!);
+    expect(shown()).toBe("Spend");
+    expect(field().value).toBe("250");
+    // None of it loaded anything.
+    expect(sent).toHaveLength(asked);
+  });
+
+  it("leave the keyboard on the page when Go to shows one", async () => {
+    await at("/settings?section=reviews");
+    const main = document.querySelector("main")!;
+    main.id = "main";
+    main.tabIndex = -1;
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "settings" } });
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    await waitFor(() => expect(shown()).toBe("Spend"));
+    await waitFor(() => expect(document.activeElement).toBe(main));
+  });
+
+  it("load again with nothing typed after an organization switch, at the same address", async () => {
+    const sent = await at("/settings?section=reviews");
+    section(/^Spend/);
+    fireEvent.change(field(), { target: { value: "250" } });
+    openMenu(within(account).getByRole("button", { name: "Organization: acme" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "beta" }));
+    await waitFor(() => expect(field().value).toBe("100"));
+    expect(within(account).getByRole("button", { name: "Organization: beta" })).toBeTruthy();
+    expect(shown()).toBe("Spend");
+    expect(screen.queryByText("(unsaved changes)")).toBeNull();
+    expect(sent.filter(({ path }) => path === "/api/settings")).toHaveLength(2);
+    // Nor does going back bring the last organization's page.
+    await step(-1);
+    expect(shown()).toBe("Reviews");
+    section(/^Spend/);
+    expect(field().value).toBe("100");
+  });
+
+  it("load with another organization's when the address also named a repository", async () => {
+    const sent = await at("/settings?section=spend&repo=acme%2Fapi");
+    fireEvent.change(field(), { target: { value: "250" } });
+    openMenu(within(account).getByRole("button", { name: "Organization: acme" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "beta" }));
+    await waitFor(() => expect(field().value).toBe("100"));
+    expect(sent.filter(({ path }) => path === "/api/settings")).toHaveLength(2);
+  });
+});
+
 describe("a change's message on the contributors page", () => {
   /** One person, you, with a Claude token stored. */
   const contributors = () => ({
@@ -632,10 +761,10 @@ describe("a change's message on the contributors page", () => {
       "paused reviews (pool fallback is off)",
     );
     const link = screen.getByRole("link", { name: "Review model keys in Settings" });
-    expect(link.getAttribute("href")).toBe("/settings");
+    expect(link.getAttribute("href")).toBe("/settings?section=models");
 
     // Navigate to Settings and verify -> banner disappears live.
-    go("/settings");
+    fireEvent.click(link);
     expect(await screen.findByRole("heading", { name: "Model keys (BYO)" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
     await waitFor(() => expect(screen.queryByText(/Model credential alert/)).toBeNull());

@@ -10,6 +10,7 @@ import type {
   ByoProviderKind,
 } from "../types.js";
 import { Badge, Button, Card, Select, Switch, TextField, type BadgeTone } from "../ui/kit.js";
+import { useFormState } from "./settings-sections.js";
 
 /**
  * Owner-only BYO Model Keys management section (`NIC-1564`), rendered inside Settings in Cloud
@@ -111,6 +112,7 @@ function ConfiguredCredentialRow({
   onRemove: (credential: ByoCredential) => void;
 }): ReactNode {
   const label = byoKindLabel(credential.kind);
+  useFormState(false, feedback?.ok === false ? feedback : undefined);
   return (
     <div className="byo-item" data-byo-kind={credential.kind}>
       <div className="byo-item__header">
@@ -222,6 +224,8 @@ function ApiKeyForm({
       ? fallbackOverride.value
       : (existingFallback ?? false);
 
+  useFormState(apiKey !== "" || fallbackToPool !== (existingFallback ?? false));
+
   const submit = async (): Promise<void> => {
     const trimmed = apiKey.trim();
     if (trimmed.length < 8) {
@@ -321,10 +325,16 @@ export function ByoKeysSection({
       ? bedrockFallbackOverride.value
       : (baseBedrockFallback ?? false);
 
+  useFormState(
+    roleArn.trim() !== (existingBedrock?.roleArn ?? "") ||
+      region !== (existingBedrock?.region ?? "us-east-1") ||
+      bedrockFallback !== (baseBedrockFallback ?? false),
+    formNotice?.ok === false ? formNotice : undefined,
+  );
+
   if (loadError !== undefined && state === undefined) {
     return (
       <Card
-        id="settings-byo"
         title="Model keys (BYO)"
         description="Bring your own Anthropic, OpenAI, or Amazon Bedrock credentials for multi-tenant Cloud reviews."
       >
@@ -543,7 +553,6 @@ export function ByoKeysSection({
 
   return (
     <Card
-      id="settings-byo"
       title="Model keys (BYO)"
       description={`Bring your own API keys or cross-account Amazon Bedrock IAM role (plan: ${state.plan}). Keys are encrypted per tenant and never displayed again once saved.`}
     >

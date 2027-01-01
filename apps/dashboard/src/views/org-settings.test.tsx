@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { PageProvider } from "../page.js";
-import { stubApi } from "../testing.js";
+import { renderSettings, stubApi } from "../testing.js";
 import type { OrgSettingsState } from "../types.js";
 import { SettingsPage } from "./settings.js";
 
@@ -110,18 +109,9 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
       "POST /api/org/settings/tickets/linear/remove": { body: afterLinearRemove },
     });
 
-    render(
-      <PageProvider
-        value={{
-          navigate: () => undefined,
-          replace: () => undefined,
-          reload: async () => undefined,
-          renders: () => 1,
-          notify: () => undefined,
-        }}
-      >
-        <SettingsPage settings={[]} owner={true} login="alice" org={initial} />
-      </PageProvider>,
+    const { goTo } = renderSettings(
+      <SettingsPage settings={[]} owner={true} login="alice" org={initial} />,
+      "spend",
     );
 
     expect(screen.getByRole("link", { name: /Manage plan/ }).getAttribute("href")).toBe(
@@ -129,6 +119,7 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     );
 
     // Toggle acme/web and save.
+    goTo("repositories");
     fireEvent.click(screen.getByRole("checkbox", { name: /acme\/web/ }));
     fireEvent.click(screen.getByRole("button", { name: "Save repositories" }));
     expect(await screen.findByText("Saved repositories in scope.")).toBeTruthy();
@@ -138,6 +129,7 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save rule packs" }));
     expect(await screen.findByText("Saved default rule packs.")).toBeTruthy();
 
+    goTo("tickets");
     // Save Linear API key + teams -> displays masked lin_api_...9876 and clears input.
     fireEvent.change(screen.getByLabelText("Linear API key"), {
       target: { value: "lin_api_test_secret_value_9876" },
@@ -150,6 +142,7 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     expect((screen.getByLabelText("Linear API key") as HTMLInputElement).value).toBe("");
 
     // Enable pay-as-you-go overage and update spend & overage caps.
+    goTo("spend");
     fireEvent.click(screen.getByRole("switch", { name: "Allow pay-as-you-go overage" }));
     fireEvent.change(screen.getByLabelText("Monthly spend cap (USD)"), {
       target: { value: "300" },
@@ -164,6 +157,7 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     expect(await screen.findByText("Saved organization spend caps.")).toBeTruthy();
 
     // Remove Linear credentials.
+    goTo("tickets");
     fireEvent.click(screen.getByRole("button", { name: "Remove Linear credentials" }));
     await waitFor(() => expect(screen.queryByText("lin_api_...9876")).toBeNull());
 
@@ -185,20 +179,28 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
       "POST /api/org/settings/rule-packs": { body: { rulepacks: [], state: initial } },
       "POST /api/org/settings/spend": { body: initial },
     });
-    render(<SettingsPage settings={[]} owner={true} login="alice" org={initial} />);
+    const { goTo } = renderSettings(
+      <SettingsPage settings={[]} owner={true} login="alice" org={initial} />,
+      "spend",
+    );
     const monthly = screen.getByLabelText("Monthly spend cap (USD)") as HTMLInputElement;
     const teams = screen.getByLabelText(
       "Team keys (comma-separated, optional)",
     ) as HTMLInputElement;
-    const typescript = screen.getByRole("checkbox", { name: /TypeScript/ }) as HTMLInputElement;
-    const web = screen.getByRole("checkbox", { name: /acme\/web/ }) as HTMLInputElement;
+    const checkbox = (name: RegExp) =>
+      screen.getByRole("checkbox", { name, hidden: true }) as HTMLInputElement;
+    const typescript = checkbox(/TypeScript/);
+    const web = checkbox(/acme\/web/);
     fireEvent.change(monthly, { target: { value: "300" } });
     fireEvent.click(screen.getByRole("switch", { name: "Allow pay-as-you-go overage" }));
+    goTo("tickets");
     fireEvent.change(teams, { target: { value: "ENG" } });
+    goTo("repositories");
     fireEvent.click(typescript);
 
     fireEvent.click(screen.getByRole("button", { name: "Save repositories" }));
     expect(await screen.findByText("Saved repositories in scope.")).toBeTruthy();
+    goTo("spend");
     expect(monthly.value).toBe("300");
     expect(
       screen
@@ -209,7 +211,9 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     expect(typescript.checked).toBe(true);
 
     // And a save still sends its whole card, then shows what the API stored.
+    goTo("repositories");
     fireEvent.click(web);
+    goTo("spend");
     fireEvent.click(screen.getByRole("button", { name: "Save spend caps" }));
     expect(await screen.findByText("Saved organization spend caps.")).toBeTruthy();
     expect(sent.at(-1)?.body).toEqual({
@@ -224,19 +228,7 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
   });
 
   it("never renders org settings sections for non-owners", () => {
-    render(
-      <PageProvider
-        value={{
-          navigate: () => undefined,
-          replace: () => undefined,
-          reload: async () => undefined,
-          renders: () => 1,
-          notify: () => undefined,
-        }}
-      >
-        <SettingsPage settings={[]} owner={false} login="bob" org={makeOrg()} />
-      </PageProvider>,
-    );
+    renderSettings(<SettingsPage settings={[]} owner={false} login="bob" org={makeOrg()} />);
     expect(screen.queryByText("Repositories in scope")).toBeNull();
     expect(screen.queryByText("Ticket provider (Linear)")).toBeNull();
   });

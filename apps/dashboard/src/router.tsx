@@ -196,7 +196,9 @@ function ByoErrorBanner({
         ))}
       </ul>
       {owner ? (
-        <RouteLink route={{ page: "settings" }}>Review model keys in Settings</RouteLink>
+        <RouteLink route={{ page: "settings", section: "models" }}>
+          Review model keys in Settings
+        </RouteLink>
       ) : (
         <span className="muted">
           Ask an organization owner to update the model key in Settings.
@@ -244,6 +246,8 @@ export function App({
   extensionsRef.current = extensions;
   const renders = useRef(0);
   const signedIn = useRef(false);
+  /** The load that showed Settings, if one has. */
+  const settingsLoad = useRef<number>(undefined);
   /** The address last asked for, and how far down each one left was scrolled. */
   const address = useRef<string>(undefined);
   const scrolls = useRef(new Map<string, number>());
@@ -270,9 +274,6 @@ export function App({
   const render = useCallback(
     async ({ back = false, anew = false } = {}): Promise<void> => {
       const activeExtensions = extensionsRef.current;
-      renders.current += 1;
-      const load = renders.current;
-      const current = () => renders.current === load;
       const legacyPath = legacyHashToPath(window.location.hash || "");
       if (legacyPath !== undefined && typeof window.history?.replaceState === "function") {
         window.history.replaceState(null, "", legacyPath);
@@ -286,6 +287,15 @@ export function App({
       address.current = activeLocation;
       setMenuOpen(false);
       setGoToOpen(false);
+      const scroll = moved && back ? scrolls.current.get(activeLocation) : undefined;
+      // Another section of the Settings page shown: nothing to load, and what's typed is kept.
+      if (!anew && moved && route.page === "settings" && settingsLoad.current === renders.current) {
+        setShown((now) => ({ ...now, route, scroll: back ? scroll : 0 }));
+        return;
+      }
+      renders.current += 1;
+      const load = renders.current;
+      const current = () => renders.current === load;
       if (route.page === "signed-out") {
         showSignIn(load, route.error, activeLocation);
         return;
@@ -295,7 +305,6 @@ export function App({
       };
       // Before the first answer there's no one to show a menu for, so no page's outline either.
       if (signedIn.current) outline();
-      const scroll = moved && back ? scrolls.current.get(activeLocation) : undefined;
       try {
         const user = await api<Me>("/api/me");
         if (!current()) return;
@@ -305,7 +314,9 @@ export function App({
         }
         setMe(user);
         const content = await loadPage(route, user, activeExtensions, onByoAlerts);
-        if (current()) setShown({ load, page: { content }, route, scroll });
+        if (!current()) return;
+        if (route.page === "settings") settingsLoad.current = load;
+        setShown({ load, page: { content }, route, scroll });
       } catch (error) {
         if (!current()) return;
         if (error instanceof SignedOut) {
@@ -407,6 +418,8 @@ export function App({
     };
   }, [navigate, render]);
 
+  const { route, page } = shown;
+  const section = route?.page === "settings" ? route.section : undefined;
   const controls = useMemo<PageControls>(
     () => ({
       navigate,
@@ -420,17 +433,18 @@ export function App({
         setShown((now) =>
           now.load === renders.current && now.page !== undefined ? withNotice(now, message) : now,
         ),
+      section,
     }),
-    [navigate, reload],
+    [navigate, reload, section],
   );
 
-  const { route, page } = shown;
   const signedOut = route?.page === "signed-out";
   const groups = me === undefined ? [] : navGroups(me, extensions, route);
   const name = extensionName(groups, route);
   const title = signedOut ? "Sign in" : route && (routeTitle(route) ?? name);
 
-  useEffect(() => {
+  // Before a page's own effects: a section of Settings adds its name.
+  useLayoutEffect(() => {
     document.title = title === undefined ? "LGTMoose" : `${title} · LGTMoose`;
   }, [title]);
 

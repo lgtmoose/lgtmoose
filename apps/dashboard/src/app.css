@@ -184,15 +184,7 @@ code {
 }
 
 /* Controls the pages build themselves get the kit's look, at the lowest specificity. */
-:where(button):not(
-  .btn,
-  .go-to-button,
-  .select,
-  .switch,
-  .tag__remove,
-  .settings-toc__link,
-  .sidebar-menu
-) {
+:where(button):not(.btn, .go-to-button, .select, .switch, .tag__remove, .sidebar-menu) {
   font: 600 13px/20px var(--font-sans);
   color: var(--ink);
   background: var(--surface);
@@ -202,15 +194,9 @@ code {
   cursor: pointer;
 }
 
-:where(button):not(
-    .btn,
-    .go-to-button,
-    .select,
-    .switch,
-    .tag__remove,
-    .settings-toc__link,
-    .sidebar-menu
-  ):hover:not(:disabled) {
+:where(button):not(.btn, .go-to-button, .select, .switch, .tag__remove, .sidebar-menu):hover:not(
+    :disabled
+  ) {
   background: var(--surface-raised);
 }
 
@@ -1309,7 +1295,6 @@ body[data-scroll-locked] {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   padding: var(--space-5);
-  scroll-margin-top: var(--space-5);
 }
 
 .card + .card {
@@ -1586,6 +1571,10 @@ pre.body {
   align-items: start;
 }
 
+.card + .settings-layout {
+  margin-top: var(--space-5);
+}
+
 .settings-toc {
   position: sticky;
   top: var(--space-5);
@@ -1595,19 +1584,36 @@ pre.body {
 }
 
 .settings-toc__link {
-  text-align: left;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   font: 500 13px/20px var(--font-sans);
   color: var(--ink-muted);
-  background: transparent;
-  border: 0;
+  text-decoration: none;
   border-radius: var(--radius-md);
   padding: 6px var(--space-3);
-  cursor: pointer;
 }
 
 .settings-toc__link:hover {
   color: var(--ink);
   background: var(--surface-raised);
+}
+
+.settings-toc__link[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 600;
+  background: var(--surface-raised);
+  box-shadow: inset 3px 0 0 var(--brand);
+}
+
+/* A dot on a section with unsaved changes; its text is for screen readers. */
+.settings-toc__unsaved {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--changes);
 }
 
 .subgroup {
@@ -1794,6 +1800,11 @@ pre.body {
     border: 1px solid var(--line);
     border-radius: var(--radius-pill);
     padding: 2px var(--space-3);
+  }
+
+  .settings-toc__link[aria-current="page"] {
+    border-color: var(--brand);
+    box-shadow: none;
   }
 }
 

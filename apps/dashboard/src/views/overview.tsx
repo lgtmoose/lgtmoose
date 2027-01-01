@@ -10,8 +10,17 @@ import { countedByGate } from "@lgtmoose/core/agent-markdown";
 import { useEffect, useReducer, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText } from "../api.js";
 import { A, LocalLink, RouteLink } from "../components.js";
-import { count, money, percent, pullRequestUrl, routePath, until } from "../format.js";
+import {
+  count,
+  money,
+  percent,
+  pullRequestUrl,
+  routePath,
+  until,
+  type SettingsSectionId,
+} from "../format.js";
 import { usePage } from "../page.js";
+import { sectionOf } from "../setting-options.js";
 import type { CredentialStatus, Finding, Learning, Me, Run } from "../types.js";
 import { Button, EmptyState, PageHeader } from "../ui/kit.js";
 import { Section } from "../ui/section.js";
@@ -138,7 +147,8 @@ interface Todo {
 
 const CONTRIBUTORS = routePath({ page: "contributors" });
 const USAGE = routePath({ page: "usage" });
-const SETTINGS = routePath({ page: "settings" });
+const settingsPath = (section: SettingsSectionId): string =>
+  routePath({ page: "settings", section });
 
 const plural = (value: number, one: string, many = `${one}s`): string =>
   `${count(value)} ${value === 1 ? one : many}`;
@@ -155,7 +165,7 @@ function modelKeyTodos(me: Me, owner: boolean): Todo[] {
       rank: "model key",
       tone: "danger",
       what: `Your organization's model key needs a look.${owner ? "" : " Only an owner can update it."}`,
-      ...(owner ? { action: { href: SETTINGS, label: "See the model keys" } } : {}),
+      ...(owner ? { action: { href: settingsPath("models"), label: "See the model keys" } } : {}),
     },
   ];
 }
@@ -178,7 +188,7 @@ function capTodos({ spend }: UsageData, me: Me): Todo[] {
       action:
         me.multiTenant === true
           ? { href: USAGE, label: "See what it went on" }
-          : { href: SETTINGS, label: "Change the cap" },
+          : { href: settingsPath("spend"), label: "Change the cap" },
     },
   ];
 }
@@ -200,7 +210,7 @@ function usageTodos(usage: UsageData, me: Me, owner: boolean): Todo[] {
     key: `warning ${key}`,
     rank: "spend warning",
     what: message,
-    action: { href: SETTINGS, label: "See the settings", about: key },
+    action: { href: settingsPath(sectionOf(key)), label: "See the settings", about: key },
   }));
   return [...capTodos(usage, me), ...cooldowns, ...warnings];
 }

@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { SettingsSectionId } from "./format.js";
 
 /**
  * What a page can ask of the router around it. Each load replaces the page with a new one, so a
@@ -15,6 +16,8 @@ export interface PageControls {
   renders: () => number;
   /** Shows a message above the page now shown, until the next load replaces it. */
   notify: (message: string) => void;
+  /** The section of Settings the address names, which changes without a load. */
+  section?: SettingsSectionId | undefined;
 }
 
 const PageContext = createContext<PageControls>({
