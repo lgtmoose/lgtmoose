@@ -313,57 +313,59 @@ class FakeClient extends EventEmitter implements ListenClient {
   }) as unknown as ListenClient["end"];
 }
 
-describe("the schedules when the clock jumps (NIC-1927, NIC-2701)", () => {
-  /** Starts the schedules at `start`, and counts their runs. */
+describe("the weekly summary when the clock jumps (NIC-1927, NIC-2701)", () => {
+  /** Starts the schedules at `start`. */
   function scheduled(start: string) {
     vi.setSystemTime(new Date(start));
-    const prune = vi.fn().mockResolvedValue(undefined);
     const summary = vi.fn().mockResolvedValue(undefined);
-    const schedules = startSchedules({ prune, summary });
-    const runs = () => [prune.mock.calls.length, summary.mock.calls.length];
+    const schedules = startSchedules({ prune: vi.fn().mockResolvedValue(undefined), summary });
     /** Sets the clock with no timer run, as a sleep or a clock step does, then lets a minute pass. */
     const jumpTo = async (time: string) => {
       vi.setSystemTime(new Date(time));
       await vi.advanceTimersByTimeAsync(MINUTE_MS);
     };
-    return { schedules, runs, jumpTo };
+    return { schedules, summary, jumpTo };
   }
 
-  it("runs what came due while the computer slept, and next week's on time", async () => {
-    const { schedules, runs, jumpTo } = scheduled("2026-12-18T17:00:00Z");
-    await jumpTo("2026-12-21T10:30:00Z");
-    expect(runs()).toEqual([2, 1]);
+  it("sends what came due while the computer slept, and next week's on time", async () => {
+    const { schedules, summary, jumpTo } = scheduled("2026-12-18T17:00:00Z");
+    await jumpTo("2026-12-22T13:00:00Z");
+    expect(summary).toHaveBeenCalledTimes(1);
     await jumpTo("2026-12-28T08:58:00Z");
-    expect(runs()).toEqual([3, 1]);
+    expect(summary).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(MINUTE_MS);
-    expect(runs()).toEqual([3, 2]);
+    expect(summary).toHaveBeenCalledTimes(2);
     await schedules.stop();
   });
 
-  it("skips a summary over a day late, as when a clock that started wrong is set", async () => {
-    const { schedules, runs, jumpTo } = scheduled("1970-01-01T00:00:00Z");
+  it("sends one after a sleep that began between a failed try and the next", async () => {
+    const { schedules, summary, jumpTo } = scheduled("2026-12-21T08:59:00Z");
+    summary.mockRejectedValueOnce(new Error("Slack is down"));
+    await vi.advanceTimersByTimeAsync(MINUTE_MS);
+    await jumpTo("2026-12-28T10:00:00Z");
+    await vi.advanceTimersByTimeAsync(5 * MINUTE_MS);
+    expect(summary).toHaveBeenCalledTimes(2);
+    await schedules.stop();
+  });
+
+  it("skips a summary over two days late, as when a clock that started wrong is set", async () => {
+    const { schedules, summary, jumpTo } = scheduled("1970-01-01T00:00:00Z");
     await jumpTo("2026-12-23T10:00:00Z");
-    expect(runs()).toEqual([2, 0]);
+    expect(summary).not.toHaveBeenCalled();
     await jumpTo("2026-12-28T09:00:00Z");
-    expect(runs()).toEqual([3, 1]);
+    expect(summary).toHaveBeenCalledTimes(1);
     await schedules.stop();
   });
 
-  it("sends one summary when the clock steps back a little after it", async () => {
-    const { schedules, runs, jumpTo } = scheduled("2026-12-21T08:59:00Z");
-    await vi.advanceTimersByTimeAsync(MINUTE_MS);
-    expect(runs()).toEqual([1, 1]);
-    await jumpTo("2026-12-21T08:59:00Z");
-    expect(runs()).toEqual([1, 1]);
-    await schedules.stop();
-  });
-
-  it("goes by the right time after a clock far ahead is set back", async () => {
-    const { schedules, runs, jumpTo } = scheduled("2030-01-01T00:00:00Z");
+  it("sends each week's once when the clock steps back, by a little or by years", async () => {
+    const { schedules, summary, jumpTo } = scheduled("2030-01-01T00:00:00Z");
     await jumpTo("2026-12-21T08:58:00Z");
-    expect(runs()).toEqual([2, 0]);
+    expect(summary).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(MINUTE_MS);
-    expect(runs()).toEqual([2, 1]);
+    expect(summary).toHaveBeenCalledTimes(1);
+    await jumpTo("2026-12-21T08:58:30Z");
+    await vi.advanceTimersByTimeAsync(5 * MINUTE_MS);
+    expect(summary).toHaveBeenCalledTimes(1);
     await schedules.stop();
   });
 });

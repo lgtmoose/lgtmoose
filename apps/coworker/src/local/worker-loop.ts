@@ -169,8 +169,11 @@ export interface ScheduleOptions {
   routines?: () => Promise<unknown>;
 }
 
-/** How long after each failed weekly summary it runs again, as Lambda runs a failed one twice more (NIC-2628). */
-export const SUMMARY_RETRY_MS: readonly number[] = [60 * 1000, 2 * 60 * 1000];
+/** How many times one week's summary is tried, a minute apart, as Lambda runs a failed one twice more (NIC-2628). */
+export const SUMMARY_TRIES = 3;
+
+/** How late a summary may be, on a computer that slept through Monday 09:00. */
+export const SUMMARY_LATE_MS = 2 * DAY_MS;
 
 /** A minute, the routine scheduler's interval, as its Lambda's schedule runs it. */
 export const MINUTE_MS = 60 * 1000;
@@ -178,60 +181,64 @@ export const MINUTE_MS = 60 * 1000;
 /**
  * The worker service's timers (NIC-1927), in place of the Lambdas' schedules: the prune runs at
  * start and every `DAY_MS` after, the weekly summary on Mondays at 09:00 UTC, and the routine
- * scheduler, when given, every `MINUTE_MS` (NIC-1961). What is due is read from the wall clock each
- * minute, because a long timer stands still while the computer sleeps (NIC-2701). A run that fails is logged; the next run
- * is on time, and a prune's next run deletes what this one left. A failed summary runs again after
- * each of `SUMMARY_RETRY_MS`. A stop waits for the runs under way, and drops a summary's next try.
- * Not covered: a summary whose Monday 09:00 passed while the service was down, or over a day before
- * the computer woke, is skipped.
+ * scheduler, when given, every `MINUTE_MS` (NIC-1961). A run that fails is logged; the next run
+ * is on time, and a prune's next run deletes what this one left. Whether the summary is due is
+ * read from the wall clock each minute, because a long timer stands still while the computer sleeps
+ * (NIC-2701); it is tried `SUMMARY_TRIES` times. A stop waits for the runs under way.
+ * Not covered: a summary whose Monday 09:00 passed while the service was down, or over
+ * `SUMMARY_LATE_MS` before the computer woke, is skipped.
  */
 export function startSchedules(options: ScheduleOptions): { stop(): Promise<void> } {
   // Runs under way, so a stop waits for them to close their pools.
   const running = new Set<Promise<void>>();
-  let stopped = false;
-  let summaryRetry: NodeJS.Timeout | undefined;
-  const run = (name: string, job: () => Promise<unknown>, onError?: () => void) => {
+  const run = (name: string, job: () => Promise<unknown>) => {
     const done = job().then(
       () => undefined,
       (error: unknown) => {
         console.error(`coworker: the ${name} failed`, crashDetail(error));
-        onError?.();
       },
     );
     running.add(done);
     void done.then(() => running.delete(done));
   };
-  const runSummary = ([delay, ...later]: readonly number[]) => {
-    run("weekly summary", options.summary, () => {
-      if (delay === undefined || stopped) return;
-      summaryRetry = setTimeout(() => runSummary(later), delay);
-    });
-  };
-  let prunedAt = Date.now();
-  let summaryAt = nextWeeklySummary(new Date()).getTime();
   run("prune", options.prune);
-  const tick = setInterval(() => {
+  const prune = setInterval(() => run("prune", options.prune), DAY_MS);
+  const routineJob = options.routines;
+  const routines =
+    routineJob === undefined
+      ? undefined
+      : setInterval(() => run("routine scheduler", routineJob), MINUTE_MS);
+  // The Monday 09:00 at or before now, and whether its summary still has to go out.
+  const weekOf = (now: number) => nextWeeklySummary(new Date(now)).getTime() - 7 * DAY_MS;
+  let week = weekOf(Date.now());
+  let sentWeek = week;
+  let tries = 0;
+  let isSending = false;
+  const sendSummary = async (due: number) => {
+    isSending = true;
+    try {
+      await options.summary();
+      sentWeek = due;
+    } finally {
+      isSending = false;
+    }
+  };
+  const summary = setInterval(() => {
     const now = Date.now();
-    // Either way round: a clock set back far must not hold the prune for as long.
-    if (Math.abs(now - prunedAt) >= DAY_MS) {
-      prunedAt = now;
-      run("prune", options.prune);
+    const due = weekOf(now);
+    if (due !== week) tries = 0;
+    week = due;
+    if (isSending || due === sentWeek || tries >= SUMMARY_TRIES || now - due >= SUMMARY_LATE_MS) {
+      return;
     }
-    const lateMs = now - summaryAt;
-    if (lateMs >= 0) {
-      summaryAt = nextWeeklySummary(new Date(now)).getTime();
-      if (lateMs < DAY_MS) runSummary(SUMMARY_RETRY_MS);
-    } else if (lateMs < -8 * DAY_MS) {
-      // The clock was set back. A day more than a week, so a small step never sends one twice.
-      summaryAt = nextWeeklySummary(new Date(now)).getTime();
-    }
-    if (options.routines !== undefined) run("routine scheduler", options.routines);
+    tries += 1;
+    run("weekly summary", () => sendSummary(due));
   }, MINUTE_MS);
   return {
     async stop() {
-      stopped = true;
-      clearTimeout(summaryRetry);
-      clearInterval(tick);
+      clearInterval(prune);
+      clearInterval(routines);
+      clearInterval(summary);
       await Promise.all(running);
     },
   };

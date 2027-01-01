@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-Under Docker Compose, the weekly spend summary and the daily prune now go by the clock, so they are no longer late on a computer that sleeps.
+Under Docker Compose, the weekly spend summary now goes by the clock, so it is no longer late on a computer that sleeps.
