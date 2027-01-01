@@ -2552,6 +2552,10 @@ pre.body {
   border-top: 1px solid var(--line);
 }
 
+.latest-runs time {
+  white-space: nowrap;
+}
+
 .copy-for-agent {
   display: flex;
   flex-wrap: wrap;

@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./router.js";
-import { openMenu, stubApi, stubRadixDom } from "./testing.js";
+import { openMenu, stubApi, stubRadixDom, learning } from "./testing.js";
 
 const ME = { login: "ada", orgs: ["acme"], repos: 1, writeRepos: 1, ownerOrgs: [], expiresAt: "" };
 const REPOS = {
@@ -73,17 +73,16 @@ describe("the router", () => {
   it("lands on the Overview at /, and first in the navigation", async () => {
     stubApi({
       "GET /api/me": { body: ME },
-      "GET /api/learnings?status=pending": { body: { learnings: [] } },
+      "GET /api/learnings?status=pending": { body: { learnings: [learning()] } },
     });
     start();
     expect(await screen.findByRole("heading", { name: "Overview" })).toBeTruthy();
     expect(nav.querySelector("a")?.textContent).toBe("Overview");
     const current = nav.querySelectorAll("[aria-current='page']");
     expect([...current].map((link) => link.textContent)).toEqual(["Overview"]);
-    // The page is shown before its cards load: each card shows its own answer.
-    expect(
-      await screen.findByText("Nothing waiting. New learnings show up here for approval."),
-    ).toBeTruthy();
+    // Each reply shows its own answer: the other calls have none here.
+    expect(await screen.findByText("1 learning waits for approval.")).toBeTruthy();
+    expect(screen.getByText(/^Couldn't check open findings:/)).toBeTruthy();
   });
 
   it("keeps an unknown path on Repositories, as before the Overview", async () => {

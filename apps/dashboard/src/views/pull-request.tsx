@@ -172,7 +172,7 @@ export function LatestRuns({
             <span>
               {pr === undefined ? (
                 <>
-                  <RouteLink route={{ page: "runs", repo: run.repo, pr: run.number }}>
+                  <RouteLink route={{ page: "runs", repo: repo ?? run.repo, pr: run.number }}>
                     {`${repo === undefined ? run.repo : ""}#${run.number}`}
                   </RouteLink>
                   {" · "}
