@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { SignedOut, errorText, post } from "../api.js";
+import { post } from "../api.js";
 import { inputProps } from "../components.js";
 import {
   authLabel,
@@ -9,7 +9,7 @@ import {
   tokenRefusal,
   tokenSubmission,
 } from "../format.js";
-import { usePage, type PageControls } from "../page.js";
+import { useChangeFailed, usePage, type PageControls } from "../page.js";
 import type { ProviderForms } from "../types.js";
 import { Button, TextField } from "../ui/kit.js";
 
@@ -83,6 +83,7 @@ export type SendChange = (
  */
 export function useSendChange(card: string): { busy: boolean; send: SendChange } {
   const page = usePage();
+  const changeFailed = useChangeFailed();
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
   const send: SendChange = async (path, payload, done, focus) => {
@@ -102,13 +103,11 @@ export function useSendChange(card: string): { busy: boolean; send: SendChange }
         await reloadAndSay(page, sent, { card, text });
       }
     } catch (error) {
-      if (error instanceof SignedOut) {
-        await page.reload();
-        return undefined;
-      }
-      // Sent, but no answer: it may have been done all the same.
-      const text = `The dashboard didn't answer (${errorText(error)}), so the change may or may not have been made. This shows what's stored now.`;
-      await reloadAndSay(page, sent, { card, text });
+      await changeFailed(error, (why) => {
+        // Sent, but no answer: it may have been done all the same.
+        const text = `The dashboard didn't answer (${why}), so the change may or may not have been made. This shows what's stored now.`;
+        return reloadAndSay(page, sent, { card, text });
+      });
     } finally {
       sending.current = false;
       setBusy(false);

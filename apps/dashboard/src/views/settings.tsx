@@ -8,7 +8,7 @@ import {
   settingValue,
   type SettingsSectionId,
 } from "../format.js";
-import { usePage } from "../page.js";
+import { useChangeFailed, usePage } from "../page.js";
 import {
   SETTINGS_CARDS,
   cardOf,
@@ -260,7 +260,7 @@ function valueOf(draft: Draft, control: Control): { value: unknown } | { problem
  * success, the setting as the API now has it, after telling the page (`changed`).
  */
 function useChange(setting: Setting, login: string, changed: Changed) {
-  const { reload } = usePage();
+  const changeFailed = useChangeFailed();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -296,11 +296,7 @@ function useChange(setting: Setting, login: string, changed: Changed) {
       );
       return updated;
     } catch (error) {
-      if (error instanceof SignedOut) {
-        await reload();
-        return undefined;
-      }
-      setMessage(errorText(error));
+      await changeFailed(error, setMessage);
       return undefined;
     } finally {
       setBusy(false);
@@ -874,6 +870,7 @@ function ResetStored({
   ignored?: boolean;
 }): ReactNode {
   const { reload } = usePage();
+  const changeFailed = useChangeFailed();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   useFormState(false, message);
@@ -894,11 +891,7 @@ function ResetStored({
       }
       await reload();
     } catch (error) {
-      if (error instanceof SignedOut) {
-        await reload();
-        return;
-      }
-      setMessage(errorText(error));
+      await changeFailed(error, setMessage);
     } finally {
       setBusy(false);
     }

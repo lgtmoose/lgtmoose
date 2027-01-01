@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import { errorText, SignedOut } from "./api.js";
 import type { SettingsSectionId } from "./format.js";
 
 /**
@@ -34,4 +35,18 @@ export const PageProvider = PageContext.Provider;
 
 export function usePage(): PageControls {
   return useContext(PageContext);
+}
+
+/**
+ * For a change whose request threw: shows the sign-in if the session has ended, else `say`s why.
+ * Every form here uses it, since a `SignedOut` has nothing to say itself.
+ */
+export function useChangeFailed(): (
+  error: unknown,
+  say: (why: string) => Promise<void> | void,
+) => Promise<void> {
+  const { reload } = usePage();
+  return async (error, say) => {
+    await (error instanceof SignedOut ? reload() : say(errorText(error)));
+  };
 }

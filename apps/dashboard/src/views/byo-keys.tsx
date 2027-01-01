@@ -1,7 +1,7 @@
 import { CLOUD_BEDROCK_REGIONS } from "@lgtmoose/config/browser";
 import { useState, type ReactNode } from "react";
-import { SignedOut, errorText, post, send } from "../api.js";
-import { usePage } from "../page.js";
+import { post, send } from "../api.js";
+import { useChangeFailed } from "../page.js";
 import type {
   ByoAlert,
   ByoCredential,
@@ -314,7 +314,7 @@ export function ByoKeysSection({
   loadError?: string | undefined;
   onAlertsChanged?: ((alerts: ByoAlert[]) => void) | undefined;
 }): ReactNode {
-  const { reload } = usePage();
+  const changeFailed = useChangeFailed();
   const [state, setState] = useState<ByoCredentialsState | undefined>(initial);
   const [busyKey, setBusyKey] = useState<string | undefined>();
   const [formNotice, setFormNotice] = useState<{ ok: boolean; text: string } | undefined>();
@@ -380,11 +380,7 @@ export function ByoKeysSection({
       setFormNotice({ ok: true, text: `Saved ${byoKindLabel(kind)}.` });
       return true;
     } catch (error) {
-      if (error instanceof SignedOut) {
-        await reload();
-        return false;
-      }
-      setFormNotice({ ok: false, text: errorText(error) });
+      await changeFailed(error, (text) => setFormNotice({ ok: false, text }));
       return false;
     } finally {
       setBusyKey(undefined);
@@ -418,11 +414,7 @@ export function ByoKeysSection({
       }
       setFormNotice({ ok: true, text: "Saved Amazon Bedrock IAM role." });
     } catch (error) {
-      if (error instanceof SignedOut) {
-        await reload();
-        return;
-      }
-      setFormNotice({ ok: false, text: errorText(error) });
+      await changeFailed(error, (text) => setFormNotice({ ok: false, text }));
     } finally {
       setBusyKey(undefined);
     }
@@ -451,14 +443,9 @@ export function ByoKeysSection({
       const message = typeof body.message === "string" ? body.message : defaultMsg;
       setItemFeedback((prev) => ({ ...prev, [credentialId]: { ok, text: message } }));
     } catch (error) {
-      if (error instanceof SignedOut) {
-        await reload();
-        return;
-      }
-      setItemFeedback((prev) => ({
-        ...prev,
-        [credentialId]: { ok: false, text: errorText(error) },
-      }));
+      await changeFailed(error, (text) =>
+        setItemFeedback((prev) => ({ ...prev, [credentialId]: { ok: false, text } })),
+      );
     } finally {
       setBusyKey(undefined);
     }
@@ -492,14 +479,9 @@ export function ByoKeysSection({
         },
       }));
     } catch (error) {
-      if (error instanceof SignedOut) {
-        await reload();
-        return;
-      }
-      setItemFeedback((prev) => ({
-        ...prev,
-        [credentialId]: { ok: false, text: errorText(error) },
-      }));
+      await changeFailed(error, (text) =>
+        setItemFeedback((prev) => ({ ...prev, [credentialId]: { ok: false, text } })),
+      );
     } finally {
       setBusyKey(undefined);
     }
@@ -529,14 +511,9 @@ export function ByoKeysSection({
       }
       setFormNotice({ ok: true, text: `Removed ${byoKindLabel(credential.kind)}.` });
     } catch (error) {
-      if (error instanceof SignedOut) {
-        await reload();
-        return;
-      }
-      setItemFeedback((prev) => ({
-        ...prev,
-        [credential.id]: { ok: false, text: errorText(error) },
-      }));
+      await changeFailed(error, (text) =>
+        setItemFeedback((prev) => ({ ...prev, [credential.id]: { ok: false, text } })),
+      );
     } finally {
       setBusyKey(undefined);
     }

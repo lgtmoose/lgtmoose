@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { SignedOut, api, errorText, post } from "../api.js";
+import { api, post } from "../api.js";
 import { PrLink, RouteLink, Table } from "../components.js";
 import {
   count,
@@ -9,7 +9,7 @@ import {
   when,
   type LearningStatus,
 } from "../format.js";
-import { usePage } from "../page.js";
+import { useChangeFailed, usePage } from "../page.js";
 import type { Learning, LearningActivity } from "../types.js";
 import { Badge, Button, EmptyState, PageHeader } from "../ui/kit.js";
 import { Section } from "../ui/section.js";
@@ -47,6 +47,7 @@ export function PostButton({
   variant?: "primary" | "secondary" | "danger";
 }): ReactNode {
   const { reload } = usePage();
+  const changeFailed = useChangeFailed();
   const [busy, setBusy] = useState(false);
   return (
     <Button
@@ -65,11 +66,7 @@ export function PostButton({
             setBusy(false);
           })
           .catch(async (error: unknown) => {
-            if (error instanceof SignedOut) {
-              await reload();
-              return;
-            }
-            say(errorText(error));
+            await changeFailed(error, say);
             setBusy(false);
           });
       }}
