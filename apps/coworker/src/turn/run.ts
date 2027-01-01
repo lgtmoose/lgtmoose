@@ -336,7 +336,7 @@ export class LeaseGivenUp extends Error {
   override readonly name = "LeaseGivenUp";
 }
 export const PAUSED_NOTICE =
-  "_I'm paused right now, so I can't answer. An admin can turn me back on._";
+  "_I'm paused right now, so I can't answer. An admin can turn me back on with `/coworker resume`._";
 export const OVER_BUDGET_NOTICE =
   "_I've reached this month's spending limit (the month is in UTC), so I can't answer now. An admin can raise the limit._";
 

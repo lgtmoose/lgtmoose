@@ -139,7 +139,7 @@ export function undoAnswerFor(result: UndoResult): ClickAnswer {
     case "too-late":
       return {
         kind: "tell-clicker",
-        text: "Too late: the time to undo this change has passed. Nothing was sent.",
+        text: "Too late: the time to undo this change has passed. Pressing this now sent nothing.",
       };
     case "not-undoable":
       return {
