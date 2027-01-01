@@ -178,6 +178,17 @@ describe("readSlackEvent", () => {
     expect(readSlackEvent(JSON.stringify(channel), now)).toEqual({ kind: "ignore" });
   });
 
+  it("takes the workspace the app is installed in, not the one the person is signed in to (NIC-2695)", () => {
+    const read = (authorizations: object[]) => {
+      const body = { ...callback(mention), team_id: "T2", authorizations };
+      const action = readSlackEvent(JSON.stringify(body), now);
+      return action.kind === "turn" ? action.job.workspaceId : undefined;
+    };
+    expect(read([{ team_id: "T1", user_id: "UBOT", is_bot: true }])).toBe("T1");
+    expect(read([{ team_id: null, user_id: "UBOT", is_bot: true }])).toBe("T2");
+    expect(read([])).toBe("T2");
+  });
+
   it("ignores bots, edits, channel messages without a mention, other events and bad JSON", () => {
     const ignored = [
       callback({ ...mention, bot_id: "B1" }),
