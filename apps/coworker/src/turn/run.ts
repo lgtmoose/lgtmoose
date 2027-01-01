@@ -287,15 +287,19 @@ export const unpostedNotice = (channelId: string, held = false): string => {
   const lost = `I couldn't finish my answer in <#${channelId}>: I can't post there any more.`;
   return held ? `_${lost}_\n\n${HELD_NOTICE}` : `_${lost} Ask me again here._`;
 };
-/** Sent by DM when no try of a turn could post in its channel (NIC-2703). Where writes are on, one may have held a change. */
+/**
+ * Sent by DM when no try of a turn finished and its channel takes no notice (NIC-2703). Like
+ * `CRASHED_NOTICE`, it may follow an answer, and where writes are on, a try may have held a change.
+ */
 export const unansweredNotice = (job: RunJob, mayHaveWritten: boolean): string => {
   if (job.kind === "routine") {
-    return `_A routine's run in <#${job.channelId}> failed, and I can't post there to say so._`;
+    return `_A routine's run in <#${job.channelId}> failed, and I can't reply there to say so._`;
   }
-  const lost = `I couldn't answer your question in <#${job.channelId}>: I can't post there.`;
-  return mayHaveWritten
-    ? `_${lost} Look at my other messages here first: something may already be done, or be waiting for your yes or no. If not, ask me here instead._`
-    : `_${lost} Ask me here instead._`;
+  const lost = `Something went wrong with your question in <#${job.channelId}>, and I can't reply there.`;
+  const look = mayHaveWritten
+    ? " Look at my other messages here first: something may already be done, or be waiting for your yes or no."
+    : "";
+  return `_${lost}${look} If you have no complete answer from me, ask me here._`;
 };
 /** Posted after a reply when a later part failed (NIC-2146). Slack may still have taken that part. */
 export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't post all of it._";

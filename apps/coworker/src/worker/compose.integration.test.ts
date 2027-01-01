@@ -497,12 +497,24 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
   );
 
   it.each([
-    ["in a channel that is on", false, false, "Ask me here instead"],
-    ["while it is paused", true, false, "Ask me here instead"],
-    ["where writes are on", false, true, "waiting for your yes or no"],
+    [
+      "in a channel that is on",
+      "restricted_action_read_only_channel",
+      false,
+      false,
+      "no complete answer from me, ask me here",
+    ],
+    ["while it is paused", "is_archived", true, false, "no complete answer from me, ask me here"],
+    [
+      "where writes are on",
+      "restricted_action_thread_locked",
+      false,
+      true,
+      "waiting for your yes or no",
+    ],
   ])(
     "tells the asker by DM when it can't post in the channel, %s (NIC-2703)",
-    async (_when, paused, writesOn, said) => {
+    async (_when, code, paused, writesOn, said) => {
       await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
       await createChannelPauses(pool).turnOn("C-limited", "U-admin");
       const queue = createTurnQueue(pool, settings.queue);
@@ -511,7 +523,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       const slack = fakeSlack();
       const call = (async (method: string, args: Record<string, unknown>) => {
         if (method === "chat.postMessage" && args.channel === "C-limited") {
-          throw new SlackApiError(method, "restricted_action_read_only_channel");
+          throw new SlackApiError(method, code);
         }
         return slack.call(method, args);
       }) as SlackCall;
@@ -534,7 +546,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       const posts = slack.calls.filter(({ method }) => method === "chat.postMessage");
       expect(posts.map(({ args }) => args.channel)).toEqual(["D-ana"]);
       const text = JSON.stringify(posts[0]?.args);
-      expect(text).toContain("I couldn't answer your question in <#C-limited>");
+      expect(text).toContain("your question in <#C-limited>, and I can't reply there");
       expect(text).toContain(said);
       expect(await queue.untold()).toBe(false);
     },
