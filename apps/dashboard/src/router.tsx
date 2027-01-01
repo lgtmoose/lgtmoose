@@ -63,9 +63,9 @@ async function loadPage(
 ): Promise<ReactNode> {
   const owner = isActiveOwner(me);
   switch (route.page) {
-    // Not awaited: each card shows its own load as it settles.
+    // Not awaited: the page shows what has arrived.
     case "overview":
-      return <Overview loads={loadOverview()} owner={owner} />;
+      return <Overview loads={loadOverview()} me={me} owner={owner} />;
     case "welcome":
       return <WelcomePage state={await loadWelcome()} />;
     case "findings": {

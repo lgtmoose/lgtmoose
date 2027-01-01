@@ -55,7 +55,8 @@ const unfinished = (run: Run): boolean =>
   ["queued", "running", "failed"].includes(run.status) ||
   (run.status === "turned_away" && WAITING.includes(run.turnedAway));
 
-interface PullRequest {
+export interface PullRequest {
+  repo: string;
   number: number;
   findings: Finding[];
   /** Its latest run, when that one didn't finish a review. */
@@ -65,25 +66,28 @@ interface PullRequest {
 }
 
 /** The pull requests with open findings or an unfinished review: blocking first, then newest. */
-function pullRequestsOf(findings: readonly Finding[], runs: readonly Run[]): PullRequest[] {
-  const pulls = new Map<number, PullRequest>();
-  const pull = (number: number): PullRequest => {
-    const known = pulls.get(number) ?? { number, findings: [], unfinished: undefined, at: "" };
-    pulls.set(number, known);
+export function pullRequestsOf(findings: readonly Finding[], runs: readonly Run[]): PullRequest[] {
+  const pulls = new Map<string, PullRequest>();
+  const keyOf = (row: { repo: string; number: number }) => `${row.repo}#${row.number}`;
+  const pull = (row: { repo: string; number: number }): PullRequest => {
+    const { repo, number } = row;
+    const none = { repo, number, findings: [], unfinished: undefined, at: "" };
+    const known = pulls.get(keyOf(row)) ?? none;
+    pulls.set(keyOf(row), known);
     return known;
   };
   for (const finding of findings) {
-    const one = pull(finding.number);
+    const one = pull(finding);
     one.findings.push(finding);
     if ((finding.createdAt ?? "") > one.at) one.at = finding.createdAt ?? "";
   }
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   // Newest first, as the API lists them.
   for (const run of runs) {
-    if (seen.has(run.number) || (run.status === "turned_away" && !unfinished(run))) continue;
-    seen.add(run.number);
-    if (!unfinished(run) && !pulls.has(run.number)) continue;
-    const one = pull(run.number);
+    if (seen.has(keyOf(run)) || (run.status === "turned_away" && !unfinished(run))) continue;
+    seen.add(keyOf(run));
+    if (!unfinished(run) && !pulls.has(keyOf(run))) continue;
+    const one = pull(run);
     if (unfinished(run)) one.unfinished = run;
     if (run.createdAt > one.at) one.at = run.createdAt;
   }
@@ -93,7 +97,7 @@ function pullRequestsOf(findings: readonly Finding[], runs: readonly Run[]): Pul
   );
 }
 
-const isBlocking = (finding: Finding): boolean => finding.severity === "blocking";
+export const isBlocking = (finding: Finding): boolean => finding.severity === "blocking";
 
 /** "1 should-fix · 2 nits · 1 from other reviewers", without the blocking ones or what's zero. */
 function otherCounts(findings: readonly Finding[]): string {
@@ -142,19 +146,39 @@ function PullRequests({ repo, pulls }: { repo: string; pulls: readonly PullReque
   );
 }
 
-/** The repository's estimated spend this month, against its cap. */
-function Spent({ repo, spend }: { repo: string; spend: Spend | undefined }): ReactNode {
+/** An amount spent, against its cap when there is one. */
+export function Spent({ usd, cap }: { usd: number; cap: number | undefined }): ReactNode {
+  // Nothing spent yet reads as $0.00, not money()'s four places for small amounts.
+  const amount = usd === 0 ? "$0.00" : money(usd);
+  if (cap === undefined) return amount;
+  const share = shareOf(usd, cap);
+  return (
+    <>
+      {amount} <span className="muted">{`of ${money(cap)} (${percent(share)})`}</span>
+      <Meter share={share} label={`${percent(share)} of the cap`} />
+    </>
+  );
+}
+
+/** The repository's estimated spend this month. */
+function RepositorySpend({ repo, spend }: { repo: string; spend: Spend | undefined }): ReactNode {
   if (spend === undefined) return <span className="muted">Couldn&apos;t load</span>;
   const spent = spend.repos.find((entry) => entry.repo.toLowerCase() === repo.toLowerCase());
   if (spent === undefined) return <span className="muted">Nothing yet</span>;
-  const cap = spend.caps.perRepoMonthlyUsd;
-  if (cap === undefined) return money(spent.usd);
-  const share = shareOf(spent.usd, cap);
+  return <Spent usd={spent.usd} cap={spend.caps.perRepoMonthlyUsd} />;
+}
+
+/** The numbers at the top of a page, each larger than its label. */
+export function Numbers({ facts }: { facts: readonly [string, ReactNode][] }): ReactNode {
   return (
-    <>
-      {money(spent.usd)} <span className="muted">{`of ${money(cap)} (${percent(share)})`}</span>
-      <Meter share={share} label={`${percent(share)} of the cap`} />
-    </>
+    <dl className="facts repo-facts">
+      {facts.map(([term, value]) => (
+        <div key={term} className="facts__item">
+          <dt>{term}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -182,19 +206,12 @@ export function Repository({
       </LocalLink>,
     ],
     ["Last run", <Ago iso={runs[0]?.createdAt} />],
-    ["Spent this month", <Spent repo={repo} spend={spend} />],
+    ["Spent this month", <RepositorySpend repo={repo} spend={spend} />],
   ];
   return (
     <>
       <PageHeader title={repo} />
-      <dl className="facts repo-facts">
-        {facts.map(([term, value]) => (
-          <div key={term} className="facts__item">
-            <dt>{term}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
+      <Numbers facts={facts} />
       <Section
         title="Pull requests with open findings or unfinished reviews"
         {...(pulls.length === 0
