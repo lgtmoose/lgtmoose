@@ -257,16 +257,22 @@ const FILE_START = /^(?:iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|UEsDB|H4sI)/;
 /** What a `data:` URL of base64 starts with. */
 const DATA_URL = /^data:[^,]{0,200};\s*base64,/i;
 
+/** The lengths of line that encoders break base64 into. */
+const LINE_CHARS = [60, 64, 72, 76];
+
 /**
  * A file's base64, without what its `data:` URL starts with and the escaped line breaks that encoders
- * put in the whole string or after that start, mostly after each 64 or 76 characters (NIC-2687). Text
- * in lines that is no known file and has no such start may be ids, so it stays as it is.
+ * put in the whole string or after that start (NIC-2687). Text in lines that is no known file and has
+ * no such start may be ids, and base64 that isn't whole has something else below it: both stay.
  */
 function unwrapped(value: string): string {
   const whole = oneLine(value);
-  const base64 = oneLine(whole.replace(DATA_URL, ""));
-  const isFile = (DATA_URL.test(whole) || FILE_START.test(base64)) && !/=[^=]/.test(base64);
-  return isFile ? base64 : value.replace(DATA_URL, "");
+  const data = whole.replace(DATA_URL, "");
+  const base64 = oneLine(data);
+  if (whole === value && base64 === data) return data;
+  const isWhole = base64.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(base64);
+  const isFile = isWhole && (DATA_URL.test(whole) || FILE_START.test(base64));
+  return isFile ? base64 : value;
 }
 
 /**
@@ -279,7 +285,7 @@ function oneLine(text: string): string {
   const isWrapped =
     // All on one line, maybe with a break at its end.
     rest.length === 0 ||
-    (first.length <= 76 &&
+    (LINE_CHARS.includes(first.length) &&
       !rest.every((line) => FILE_START.test(line)) &&
       rest.slice(0, -1).every((line) => line.length === first.length) &&
       (rest.at(-1)?.length ?? 0) <= first.length);
