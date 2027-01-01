@@ -130,7 +130,7 @@ The person who asked sees a short notice, and the worker logs `coworker: the mod
 
 The worker can call the model on Amazon Bedrock with an AWS access key instead of the team's API key. The setup below hasn't been run against Bedrock.
 
-1. In `coworker.config.json`, set `model.provider` to `bedrock`, and set `model.id` and `model.pricing` for Bedrock. In an AWS account that hasn't used the model yet, first call it once yourself, as an admin, such as in the Bedrock console. Bedrock enables a model for the account at its first call, which takes `aws-marketplace:Subscribe` and `aws-marketplace:ViewSubscriptions` ([AWS: model access](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html)). The worker's key has neither, so its calls would fail with a 403, at once or some minutes later.
+1. In `coworker.config.json`, set `model.provider` to `bedrock`, and set `model.id` and `model.pricing` for Bedrock. In an AWS account that hasn't used the model yet, first call it once yourself, as an admin, such as in the Bedrock console. Bedrock enables a model for the account at its first call, which takes `aws-marketplace:Subscribe` and `aws-marketplace:ViewSubscriptions` ([AWS: model access](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html)). The worker's key has neither, so its calls would fail with a 403, at once or some minutes later. Your own first call can work too and the next ones fail, when the account has no payment method that is valid for Marketplace, say: call it again after 15 minutes.
 2. Create an IAM user whose only permission is `bedrock-mantle:CreateInference`, and write its access key to `secrets/coworker-aws` with `sudo tee`, as in [step 5](#5-create-the-slack-app):
 
    ```ini
