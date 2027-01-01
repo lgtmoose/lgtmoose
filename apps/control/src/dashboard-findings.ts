@@ -1,5 +1,6 @@
 import {
   ConfigError,
+  DASHBOARD_LIST_LIMITS,
   DASHBOARD_TOKEN_HEADER,
   parseDeclineList,
   parseRepoConfigYaml,
@@ -78,7 +79,7 @@ const REFUSED_TTL_MS = 10 * 60_000;
 /** Cache entries kept, oldest dropped first: a warm Lambda serves few people. */
 const ACCESS_ENTRIES = 500;
 /** The most findings one pull request's list returns. */
-const PR_FINDINGS_LIMIT = 200;
+const PR_FINDINGS_LIMIT = DASHBOARD_LIST_LIMITS.prFindings;
 /**
  * The longest body an answer may have, in characters of the JSON sent. A 2,000-character reason
  * of control characters is up to 12,000 once JSON-encoded (each one is a 6-character `\uXXXX`), so
@@ -435,7 +436,7 @@ function prParams(
 export const MAX_PR_NUMBER = 2_147_483_647;
 
 /** The most runs one pull request's list returns (NIC-1145). */
-const PR_RUNS_LIMIT = 50;
+const PR_RUNS_LIMIT = DASHBOARD_LIST_LIMITS.prRuns;
 
 /**
  * The pull request a token request asks about, once `asker` may read its repository: the same

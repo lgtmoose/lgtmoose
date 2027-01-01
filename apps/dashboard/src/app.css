@@ -1234,6 +1234,8 @@ body[data-scroll-locked] {
 /* Kit: table style, for every page's tables. */
 
 .table-wrap {
+  /* Holds its cells' screen reader text, which would widen the page. */
+  position: relative;
   overflow-x: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
@@ -1304,8 +1306,52 @@ pre.body {
   color: var(--ink-muted);
 }
 
+/* A list's filters, count and sort buttons (Runs). */
 .filters {
-  margin-bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  outline: none;
+}
+
+.filters .select {
+  width: 100%;
+}
+
+.filters__on .select {
+  border-color: var(--ink);
+  font-weight: 600;
+}
+
+.filters + .callout {
+  margin-bottom: var(--space-3);
+}
+
+.list-count {
+  margin: 0 0 var(--space-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.sort {
+  display: inline-flex;
+  gap: var(--space-1);
+  margin: -2px -4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.sort:hover,
+[aria-sort] .sort {
+  color: var(--ink);
 }
 
 /*
@@ -2536,16 +2582,11 @@ pre.body {
   line-height: 18px;
 }
 
-.run-cards,
+.cards,
 .finding-cards {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-}
-
-.run-cards .card + .card,
-.finding-cards .card + .card {
-  margin-top: 0;
 }
 
 .run-card__header {
@@ -2624,6 +2665,10 @@ textarea.copy {
   max-width: 80ch;
   font-size: 13px;
   line-height: 20px;
+}
+
+.finding-cards .card + .card {
+  margin-top: 0;
 }
 
 .finding-card__header {

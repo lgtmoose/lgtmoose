@@ -42,7 +42,13 @@ Above a page's title is where it is, with links to the pages above it. A reposit
 | Contributors       | Who opened a pull request LGTMoose reviewed, and, per personal provider, whether their reviews run on their own credential; and a form per provider to add, replace or remove your own. See [Contributors and your own credentials](#contributors-and-your-own-credentials)                                                                                                                                                                                      |
 | Settings           | The [runtime settings](commands.md#runtime-settings-lgtmoose-settings), such as the spend caps: each one's value, where it comes from and its default. Org owners can change them and reset them to the deploy file's value. See [Runtime settings](#runtime-settings)                                                                                                                                                                                           |
 
-Findings, runs and repositories can be filtered to one repository. Findings' and learnings' text is shown as plain text, never rendered as HTML or Markdown.
+Findings, runs and repositories can be filtered to one repository.
+
+**Runs** is a table you can sort by the headings with arrows, the latest first, and filter by outcome and kind. The page says how many match, and **Clear filters** takes every filter off at once. The address holds the filters and the sorting, so a link to the page shows the same list to anyone who can see those repositories. A pull request's own runs have the same filters, without the sorting. Point at a date in the table for the exact time.
+
+The list has a limit: the latest 100 runs, or 50 for one pull request. Sorting and filters cover only what was loaded, and a list at its limit says so above it. Choosing a repository loads that repository's own 100.
+
+Findings' and learnings' text is shown as plain text, never rendered as HTML or Markdown.
 
 ### Statuses
 

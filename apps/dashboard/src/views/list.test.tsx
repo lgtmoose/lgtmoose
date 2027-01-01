@@ -1,0 +1,178 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { fakeControls, openMenu, renderPage, stubApi, stubRadixDom } from "../testing.js";
+import type { Run } from "../types.js";
+import { Runs } from "./runs.js";
+
+/** The Runs list: filters and sorting, and the address that holds them. */
+
+const run = (id: string, overrides: Partial<Run> = {}): Run => ({
+  id,
+  repo: "acme/api",
+  number: 7,
+  headSha: "abc1234",
+  kind: "full",
+  status: "succeeded",
+  costUsd: 1,
+  filesDone: 1,
+  filesTotal: 1,
+  providers: [],
+  startedAt: "2027-01-01T00:00:00Z",
+  finishedAt: "2027-01-01T00:01:00Z",
+  createdAt: "2027-01-01T00:00:00Z",
+  ...overrides,
+});
+
+/** As the API sends them: the latest first. */
+const RUNS = [
+  run("r1", { number: 1, decision: "approve", costUsd: undefined }),
+  run("r2", {
+    number: 2,
+    status: "queued",
+    repo: "acme/web",
+    createdAt: "2026-12-31T00:00:00Z",
+    startedAt: undefined,
+  }),
+  run("r3", {
+    number: 3,
+    decision: "approve",
+    costUsd: 2,
+    kind: "first",
+    startedAt: "2026-12-30T00:00:00Z",
+  }),
+  run("r4", { number: 4, decision: "approve", costUsd: 9, startedAt: "2026-12-29T00:00:00Z" }),
+];
+
+const at = (address: string) => window.history.replaceState(null, "", address);
+const address = () => `${window.location.pathname}${window.location.search}`;
+
+function showRuns(runs: Run[] = RUNS, repo?: string) {
+  const controls = fakeControls();
+  renderPage(<Runs repo={repo} pr={undefined} runs={runs} />, controls);
+  return controls;
+}
+
+/** The numbers of the pull requests shown, in order. */
+const shown = () =>
+  screen
+    .getAllByRole("link", { name: /^acme\/\w+#/ })
+    .map((link) => Number(link.textContent?.split("#")[1]));
+
+const status = () => screen.getByRole("status").textContent;
+
+function choose(filter: string, option: string): void {
+  openMenu(screen.getByRole("combobox", { name: filter }));
+  const choice = screen.getByRole("option", { name: option });
+  choice.focus();
+  fireEvent.keyDown(choice, { key: "Enter" });
+}
+
+beforeAll(stubRadixDom);
+
+beforeEach(() => {
+  stubApi({ "GET /api/repos": { body: { repos: [{ repo: "acme/quiet" }] } } });
+  at("/runs");
+});
+
+afterEach(() => {
+  cleanup();
+  at("/");
+  vi.unstubAllGlobals();
+});
+
+describe("a list", () => {
+  it("shows the latest first, and says how many there are", () => {
+    showRuns();
+    expect(shown()).toEqual([1, 2, 3, 4]);
+    expect(status()).toContain("4 review runs");
+    expect(screen.getByRole("columnheader", { name: "Started" }).ariaSort).toBe("descending");
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+  });
+
+  it("keeps filters and sorting in the address, which shows the same list again", () => {
+    at("/runs?utm=x");
+    showRuns();
+    const steps = window.history.length;
+    choose("Outcome", "Approve");
+    fireEvent.click(screen.getByRole("button", { name: "Cost" }));
+    // The run with no cost is last, either way round.
+    expect(shown()).toEqual([4, 3, 1]);
+    fireEvent.click(screen.getByRole("button", { name: "Cost" }));
+    expect(shown()).toEqual([3, 4, 1]);
+    expect(status()).toBe("3 of 4 review runs match, sorted by Cost, ascending");
+    expect(address()).toBe("/runs?utm=x&outcome=approve&sort=cost");
+    expect(window.history.length).toBe(steps);
+    cleanup();
+    showRuns();
+    expect(shown()).toEqual([3, 4, 1]);
+    expect(screen.getByRole("combobox", { name: "Outcome" }).textContent).toBe("Approve");
+    choose("Kind", "first");
+    expect(shown()).toEqual([3]);
+    choose("Kind", "All kinds");
+    choose("Outcome", "Queued or running");
+    expect(shown()).toEqual([2]);
+  });
+
+  it("ignores a value it doesn't know", () => {
+    at("/runs?outcome=great&kind=<x>&sort=-nothing&repo=acme%2Fapi");
+    showRuns(RUNS, "acme/api");
+    expect(shown()).toEqual([1, 2, 3, 4]);
+    expect(screen.getByRole("combobox", { name: "Kind" }).textContent).toBe("All kinds");
+  });
+
+  it("loads the repository chosen, of all that were reviewed, with the other filters kept", async () => {
+    at("/runs?kind=full");
+    const controls = showRuns();
+    // The repositories have been answered.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    openMenu(screen.getByRole("combobox", { name: "Repository" }));
+    const option = screen.getByRole("option", { name: "acme/quiet" });
+    option.focus();
+    fireEvent.keyDown(option, { key: "Enter" });
+    expect(controls.navigations).toEqual(["/runs?kind=full&repo=acme%2Fquiet"]);
+  });
+
+  it("clears every filter at once, and keeps the sort and the keyboard's place", () => {
+    at("/runs?outcome=failed&kind=first&sort=-cost");
+    showRuns();
+    expect(screen.getByText("No review runs match these filters.")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "Clear filters" })[0] as HTMLElement);
+    expect(address()).toBe("/runs?sort=-cost");
+    expect(shown()).toHaveLength(4);
+    expect(document.activeElement).toBe(screen.getByRole("search"));
+    cleanup();
+    at("/runs?repo=acme%2Fapi&kind=full&sort=-cost");
+    const controls = showRuns(RUNS, "acme/api");
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(controls.navigations).toEqual(["/runs?sort=-cost"]);
+  });
+
+  it("says when the API may have cut the list off, and counts only what it has", () => {
+    const many = Array.from({ length: DASHBOARD_LIST_LIMITS.runs }, (_, index) =>
+      run(`r${index}`, { kind: index < 2 ? "first" : "full" }),
+    );
+    showRuns(many);
+    expect(screen.getByRole("note").textContent).toBe(
+      "This list stops at the latest 100, and there may be more. Sorting and filters cover only those. Choose a repository to load its own 100.",
+    );
+    expect(status()).toMatch(/^Showing the latest 100 review runs,/);
+    choose("Kind", "first");
+    expect(status()).toMatch(/^2 of the latest 100 review runs match,/);
+    cleanup();
+    showRuns(many.slice(1));
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("gives a date's exact time on hover and to a screen reader", () => {
+    showRuns();
+    const time = document.querySelector("time");
+    const exact = new Date("2027-01-01T00:00:00Z").toLocaleString();
+    expect(time?.title).toBe(exact);
+    expect(time?.textContent).toContain(`(${exact})`);
+  });
+});

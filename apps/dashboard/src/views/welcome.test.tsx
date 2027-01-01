@@ -62,6 +62,7 @@ function renderWizard(state: OnboardingState) {
     <PageProvider
       value={{
         navigate: () => undefined,
+        replace: () => undefined,
         reload: async () => undefined,
         renders: () => 1,
         notify: () => undefined,

@@ -22,6 +22,7 @@ import {
   authLabel,
   count,
   declineReasonProblem,
+  ago,
   duration,
   expiryLabel,
   findingsQuery,
@@ -216,6 +217,23 @@ describe("copy for agent", () => {
 });
 
 describe("labels", () => {
+  it("says how long ago something was", () => {
+    const now = Date.parse("2027-01-31T12:00:00Z");
+    const said = (iso: string | undefined) => ago(iso, now);
+    expect(said("2027-01-31T11:59:30Z")).toBe("just now");
+    // A clock that's behind.
+    expect(said("2027-01-31T12:05:00Z")).toBe("just now");
+    expect(said("2027-01-31T11:58:30Z")).toBe("1 minute ago");
+    expect(said("2027-01-31T09:01:00Z")).toBe("2 hours ago");
+    expect(said("2027-01-30T11:00:00Z")).toBe("yesterday");
+    expect(said("2027-01-02T12:00:00Z")).toBe("29 days ago");
+    expect(said("2027-01-01T06:00:00Z")).toBe("last month");
+    expect(said("2026-10-01T12:00:00Z")).toBe("4 months ago");
+    expect(said("2024-01-31T12:00:00Z")).toBe("3 years ago");
+    expect(said("not a date")).toBeUndefined();
+    expect(said(undefined)).toBeUndefined();
+  });
+
   it("says something for each sign-in error, and a generic line for unknown ones", () => {
     for (const error of ["denied", "expired", "not-member", "not-configured", "github", "x"]) {
       expect(signInMessage(error)).toEqual(expect.any(String));

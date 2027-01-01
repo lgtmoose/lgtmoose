@@ -59,6 +59,9 @@ export function fakeControls(): PageControls & {
       controls.navigations.push(to);
       controls.loads += 1;
     },
+    replace(to: string) {
+      window.history.replaceState(null, "", to);
+    },
     reload() {
       controls.reloads += 1;
       controls.loads += 1;

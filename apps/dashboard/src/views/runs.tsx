@@ -1,10 +1,12 @@
-import { decisionCounts } from "@lgtmoose/core/agent-markdown";
+import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
+import { decisionCounts, outcomeLabel } from "@lgtmoose/core/agent-markdown";
 import type { ReactNode } from "react";
 import { api } from "../api.js";
-import { PrLink, RouteLink, Table } from "../components.js";
+import { PrLink, RouteLink } from "../components.js";
 import { duration, findingsQuery, money, routeTitle, runProvidersLabel, when } from "../format.js";
 import type { Run } from "../types.js";
-import { Card, EmptyState, PageHeader } from "../ui/kit.js";
+import { Card, PageHeader } from "../ui/kit.js";
+import { Ago, List, type Column, type Filter } from "./list.js";
 import { DecisionBadge, RunStatusBadge } from "./review-badges.js";
 
 export function loadRuns(
@@ -64,6 +66,81 @@ function RunCard({ run }: { run: Run }): ReactNode {
   );
 }
 
+const DECISIONS = ["request_changes", "approve", "comment"] as const;
+
+const FILTERS: readonly Filter<Run>[] = [
+  {
+    key: "outcome",
+    label: "Outcome",
+    all: "All outcomes",
+    options: [
+      ...DECISIONS.map((value) => ({ value, label: outcomeLabel(value, false) })),
+      { value: "running", label: "Queued or running" },
+      { value: "failed", label: "Failed" },
+      { value: "turned_away", label: "Turned away" },
+      { value: "covered", label: "Covered" },
+      { value: "superseded", label: "Superseded" },
+    ],
+    matches: (run, value) =>
+      run.decision === value ||
+      run.status === value ||
+      (value === "running" && run.status === "queued"),
+  },
+  {
+    key: "kind",
+    label: "Kind",
+    all: "All kinds",
+    options: ["first", "incremental", "full", "comments"].map((value) => ({ value, label: value })),
+    matches: (run, value) => run.kind === value,
+  },
+];
+
+const started = (run: Run) => run.startedAt ?? run.createdAt;
+
+const COLUMNS: readonly Column<Run>[] = [
+  {
+    key: "started",
+    heading: "Started",
+    sortBy: started,
+    descending: true,
+    cell: (run) => <Ago iso={started(run)} />,
+  },
+  {
+    key: "pr",
+    heading: "Pull request",
+    sortBy: (run) => `${run.repo}#${run.number}`,
+    cell: (run) => (
+      <span className="pr-cell">
+        <PrLink repo={run.repo} number={run.number} />
+        <RouteLink route={{ page: "runs", repo: run.repo, pr: run.number }}>Just this PR</RouteLink>
+      </span>
+    ),
+  },
+  { key: "kind", heading: "Kind", cell: (run) => run.kind },
+  // A turned-away run says why: "turned away: waiting for CI" (NIC-1221).
+  { key: "status", heading: "Status", cell: (run) => <RunStatusBadge run={run} /> },
+  { key: "decision", heading: "Decision", cell: (run) => <Decision run={run} /> },
+  { key: "files", heading: "Files", cell: files },
+  {
+    key: "took",
+    heading: "Took",
+    descending: true,
+    sortBy: ({ startedAt, finishedAt }) =>
+      startedAt === undefined || finishedAt === undefined
+        ? undefined
+        : Date.parse(finishedAt) - Date.parse(startedAt),
+    cell: (run) => duration(run.startedAt, run.finishedAt),
+  },
+  {
+    key: "cost",
+    heading: "Cost",
+    descending: true,
+    sortBy: (run) => run.costUsd,
+    cell: (run) => money(run.costUsd),
+  },
+  { key: "providers", heading: "Providers", cell: runProvidersLabel },
+];
+
 /** Review runs: everywhere, in one repository, or on one pull request, as cards. */
 export function Runs({
   repo,
@@ -75,54 +152,21 @@ export function Runs({
   runs: Run[];
 }): ReactNode {
   const onePr = repo !== undefined && pr !== undefined;
-  let list: ReactNode;
-  if (runs.length === 0) list = <EmptyState title="No review runs yet." />;
-  else if (onePr) {
-    list = (
-      <div className="run-cards">
-        {runs.map((run) => (
-          <RunCard key={run.id} run={run} />
-        ))}
-      </div>
-    );
-  } else {
-    list = (
-      <Table
-        headings={[
-          "Started",
-          "Pull request",
-          "Kind",
-          "Status",
-          "Decision",
-          "Files",
-          "Took",
-          "Cost",
-          "Providers",
-        ]}
-        rows={runs.map((run) => [
-          when(run.startedAt ?? run.createdAt),
-          <span className="pr-cell">
-            <PrLink repo={run.repo} number={run.number} />
-            <RouteLink route={{ page: "runs", repo: run.repo, pr: run.number }}>
-              Just this PR
-            </RouteLink>
-          </span>,
-          run.kind,
-          // A turned-away run says why: "turned away: waiting for CI" (NIC-1221).
-          <RunStatusBadge run={run} />,
-          <Decision run={run} />,
-          files(run),
-          duration(run.startedAt, run.finishedAt),
-          money(run.costUsd),
-          runProvidersLabel(run),
-        ])}
-      />
-    );
-  }
   return (
     <>
       <PageHeader title={routeTitle({ page: "runs", repo, pr }) ?? ""} />
-      {list}
+      <List
+        noun="review run"
+        rows={runs}
+        limit={onePr ? DASHBOARD_LIST_LIMITS.prRuns : DASHBOARD_LIST_LIMITS.runs}
+        kept="latest"
+        repo={repo}
+        filters={FILTERS}
+        columns={COLUMNS}
+        defaultSort="-started"
+        card={onePr ? (run) => <RunCard run={run} /> : undefined}
+        empty="No review runs yet."
+      />
     </>
   );
 }
