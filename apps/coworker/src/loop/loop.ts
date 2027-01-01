@@ -259,7 +259,10 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
         return outcome({ kind: "failed", reason: "The model provider is busy.", busy: true });
       }
       if (timeout.aborted) return outcome({ kind: "capped", cap: "time" });
-      if (error instanceof ModelAccountError) {
+      if (
+        error instanceof ModelAccountError ||
+        (error instanceof ModelUnreachedError && error.noCredentials)
+      ) {
         return outcome({ kind: "failed", reason: error.message, account: true });
       }
       return outcome({ kind: "failed", reason: "The model call failed." });
@@ -575,6 +578,15 @@ export class ModelAccountError extends Error {
  */
 export class ModelUnreachedError extends Error {
   override readonly name = "ModelUnreachedError";
+
+  constructor(
+    message: string,
+    options?: ErrorOptions,
+    /** Whether that was for want of credentials to sign it with, which an admin must fix (NIC-2692). */
+    readonly noCredentials = false,
+  ) {
+    super(message, options);
+  }
 }
 
 /** Shown when a turn was stopped by its asker, or by their newer message. */
