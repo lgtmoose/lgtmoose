@@ -14,8 +14,8 @@ const ask = (extra: Partial<ChannelMessage> = {}): ChannelMessage => ({
 });
 
 /** The ids of the questions found. */
-const unansweredQuestions = (messages: readonly ChannelMessage[], at: Date) =>
-  findQuestions(messages, at).map((question) => question.messageId);
+const unansweredQuestions = (messages: readonly ChannelMessage[], at: Date, readFrom?: Date) =>
+  findQuestions(messages, at, readFrom).map((question) => question.messageId);
 
 describe("unansweredQuestions (NIC-1982)", () => {
   it("names who asked (NIC-2253)", () => {
@@ -70,11 +70,21 @@ describe("unansweredQuestions (NIC-1982)", () => {
     const answered = { ...first, subtype: "file_share", reply_count: 1 };
     expect(unansweredQuestions([answered, second()], now)).toEqual([]);
     expect(unansweredQuestions([{ ...answered, text: "DB down?" }, second()], now)).toEqual([]);
-    // Half an hour after the first, a new run starts.
-    const next = ask({ ts: ago(145), text: "Who owns the billing job?" });
-    expect(unansweredQuestions([{ ...first, reply_count: 1 }, second(), next], now)).toEqual([
-      ago(145),
-    ]);
+    // Each goes by the half hour before it, so the offer stays put when the first is out of sight.
+    const chain = [ago(180), ago(160), ago(140), ago(120)].map((ts) => second({ ts }));
+    expect(unansweredQuestions(chain, now)).toEqual([ago(180)]);
+    const later = new Date(now.getTime() - 179 * 60_000);
+    expect(unansweredQuestions(chain.slice(1), now, later)).toEqual([]);
+    const next = second({ ts: ago(149) });
+    expect(unansweredQuestions([{ ...first, reply_count: 1 }, next], now)).toEqual([ago(149)]);
+    // A reply to what they said about it, or to a question since edited into a statement.
+    const said = second({ text: "I get a 503 on login", reply_count: 1 });
+    expect(unansweredQuestions([first, said], now)).toEqual([]);
+    const thanked = second({ text: "Morning all", reactions: [{ name: "wave" }] });
+    expect(unansweredQuestions([first, thanked], now)).toEqual([ago(180)]);
+    const style = { strike: true };
+    const struck = second({ blocks: [{ elements: [{ type: "text", text: "help", style }] }] });
+    expect(unansweredQuestions([first, struck], now)).toEqual([]);
     const chat = [second({ text: "really?" }), ask({ user: "U2", ts: ago(145), text: "yes" })];
     expect(unansweredQuestions([first, ...chat], now)).toEqual([ago(180)]);
     // One that can't be picked itself, such as to a person, doesn't stand for a later one.

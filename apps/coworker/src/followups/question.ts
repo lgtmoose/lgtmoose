@@ -46,11 +46,12 @@ const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|$)/;
 /**
  * The unanswered questions in a channel's messages since `readFrom`, oldest first (NIC-1982). Plain
  * rules and no model: a person's message that holds a question, has waited two hours to a day,
- * and that no one has replied to, reacted to or spoken after for half an hour. Questions that one
- * person asks within half an hour count as one (NIC-2679): the first is picked, and none when one of
- * them may have been answered. A question that mentions someone waits for them, so it isn't picked,
- * nor is one with struck-out text, whose asker went back to it (NIC-2680). A bot's message never is,
- * so two bots can't set each other off.
+ * and that no one has replied to, reacted to or spoken after for half an hour. It is passed over
+ * when its asker asked another in the half hour before it, or when one of their messages within half
+ * an hour of it may have settled it: a question typed over several gets one offer at most (NIC-2679).
+ * A question that mentions someone waits for them, so it isn't picked, nor is one with struck-out
+ * text, whose asker went back to it (NIC-2680). A bot's message never is, so two bots can't set each
+ * other off.
  */
 export function unansweredQuestions(
   messages: readonly ChannelMessage[],
@@ -66,34 +67,30 @@ export function unansweredQuestions(
     return [{ message, ts, user, text, at: Number(ts) * 1000 }];
   });
   type Said = (typeof people)[number];
-  const maybeAnswered = ({ message, user, text, at }: Said) =>
+  const maybeSettled = ({ message, user, text, at }: Said) =>
     Boolean(message.reply_count) ||
-    (Array.isArray(message.reactions) && message.reactions.length > 0) ||
+    struckOut(message.blocks) ||
+    (asks(text, 1) && Array.isArray(message.reactions) && message.reactions.length > 0) ||
     // What is said after a short one, such as "really?", tells nothing about the others.
     (asks(text) &&
       people.some(
         (other) => other.user !== user && other.at > at && other.at - at <= ANSWER_WINDOW_MS,
       ));
   const pickable = ({ message, text }: Said) =>
-    message.subtype === undefined &&
-    !/<@|<!subteam/.test(text) &&
-    asks(text) &&
-    !struckOut(message.blocks);
-  const runs: { readonly first: Said; readonly questions: Said[] }[] = [];
-  for (const said of people.filter(({ text }) => asks(text, 1)).sort((a, b) => a.at - b.at)) {
-    const run = runs.findLast(({ first }) => first.user === said.user);
-    if (run !== undefined && said.at - run.first.at <= ANSWER_WINDOW_MS) run.questions.push(said);
-    else runs.push({ first: said, questions: [said] });
-  }
-  return runs
-    .filter(({ questions }) => !questions.some(maybeAnswered))
-    .flatMap(({ questions }) => questions.find(pickable) ?? [])
-    .filter(
-      ({ at }) =>
-        now.getTime() - at >= QUESTION_MIN_AGE_MS &&
-        // The start of its run would be among the messages read.
-        at - ANSWER_WINDOW_MS >= readFrom.getTime(),
-    )
+    message.subtype === undefined && !/<@|<!subteam/.test(text) && asks(text);
+  return people
+    .filter((said) => {
+      const near = people.filter(
+        (other) => other.user === said.user && Math.abs(other.at - said.at) <= ANSWER_WINDOW_MS,
+      );
+      return (
+        pickable(said) &&
+        now.getTime() - said.at >= QUESTION_MIN_AGE_MS &&
+        // Every message near it would be among those read.
+        said.at - ANSWER_WINDOW_MS >= readFrom.getTime() &&
+        !near.some((other) => maybeSettled(other) || (other.at < said.at && pickable(other)))
+      );
+    })
     .sort((a, b) => a.at - b.at)
     .map(({ ts, user }) => ({ messageId: ts, userId: user }));
 }
