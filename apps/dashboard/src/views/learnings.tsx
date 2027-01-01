@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, post } from "../api.js";
 import { PrLink, RouteLink, Table } from "../components.js";
 import {
@@ -6,13 +7,13 @@ import {
   LEARNING_STATUSES,
   learningRefusal,
   routeTitle,
-  when,
   type LearningStatus,
 } from "../format.js";
 import { useChangeFailed, usePage } from "../page.js";
 import type { Learning, LearningActivity } from "../types.js";
 import { Badge, Button, EmptyState, PageHeader } from "../ui/kit.js";
 import { Section } from "../ui/section.js";
+import { Ago, List, type Column, type Filter } from "./list.js";
 
 export interface LearningsData {
   learnings: Learning[];
@@ -176,12 +177,225 @@ function Activity({ activity }: { activity: LearningActivity }): ReactNode {
   );
 }
 
-/** Learnings by status, with approve and reject, and what was learned lately. */
+/** What someone decided on this page: the learning as the API then had it, or why it refused. */
+interface Decision {
+  busy?: boolean;
+  refused?: string;
+  learning?: Learning;
+  /** It had been decided already, so nothing was changed. */
+  already?: boolean;
+}
+
+/** Said only once the API has answered. */
+function decisionText(learning: Learning, already: boolean): string {
+  if (already) return `Already ${learning.status}`;
+  return learning.status === "active" ? "Approved" : "Rejected";
+}
+
+/**
+ * Decides learnings where they are: a row stays and says what was decided, so the next one is
+ * where it was, and another decision in flight isn't lost. The keyboard goes on to the next
+ * learning to decide: to its text, not its button, which a key held down would press.
+ */
+function useDecisions() {
+  const changeFailed = useChangeFailed();
+  const [decisions, setDecisions] = useState<ReadonlyMap<string, Decision>>(new Map());
+  const sent = useRef<{ id: string; button: Element | null }>(undefined);
+  useLayoutEffect(() => {
+    if (sent.current === undefined) return;
+    const { id, button } = sent.current;
+    const decision = decisions.get(id);
+    if (decision === undefined || decision.busy === true) return;
+    sent.current = undefined;
+    // Only if the button that was pressed took the keyboard with it.
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    if (decision.learning === undefined) {
+      (button as HTMLElement | null)?.focus();
+      return;
+    }
+    const texts = [...document.querySelectorAll<HTMLElement>("[data-learning]")];
+    const at = texts.findIndex((text) => text.dataset.learning === id);
+    const next = [...texts.slice(at + 1), ...texts.slice(0, Math.max(at, 0))].find(
+      (text) => text.dataset.undecided === "true",
+    );
+    (next ?? texts[at])?.focus();
+  }, [decisions]);
+
+  const decide = async (id: string, action: "approve" | "reject"): Promise<void> => {
+    const say = (decision: Decision) => setDecisions((now) => new Map(now).set(id, decision));
+    sent.current = { id, button: document.activeElement };
+    say({ busy: true });
+    try {
+      const { status: code, body } = await post(
+        `/api/learnings/${encodeURIComponent(id)}/${action}`,
+      );
+      const learning = body.learning as Learning | undefined;
+      if (code === 200 && learning !== undefined) {
+        say({ learning, already: body.outcome === "unchanged" });
+        return;
+      }
+      const error = typeof body.error === "string" ? body.error : undefined;
+      // Without the learning, it was deleted meanwhile.
+      say({ refused: learningRefusal(code === 200 ? 404 : code, error) });
+    } catch (error) {
+      await changeFailed(error, (refused) => say({ refused }));
+    }
+  };
+  return { decisions, decide };
+}
+
+/** Approve and reject for a row, or what was decided. */
+function Decide({
+  approve,
+  decision: { busy = false, refused, learning, already = false },
+  onDecide,
+}: {
+  approve: boolean;
+  decision: Decision;
+  onDecide: (action: "approve" | "reject") => void;
+}): ReactNode {
+  return (
+    <div className="decide">
+      {learning === undefined ? (
+        <span className="row-actions">
+          {approve ? (
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => onDecide("approve")}>
+              Approve
+            </Button>
+          ) : undefined}
+          <Button size="sm" disabled={busy} onClick={() => onDecide("reject")}>
+            Reject
+          </Button>
+        </span>
+      ) : undefined}
+      <span role="status">
+        {learning === undefined ? (
+          refused
+        ) : (
+          <Badge tone={STATUS_TONES[learning.status]}>{decisionText(learning, already)}</Badge>
+        )}
+      </span>
+    </div>
+  );
+}
+
+/** The repository a learning is for, or the organization when it's for all of it. */
+const placeOf = ({ repo, org }: Learning): string => repo ?? org;
+
+const choices = (values: readonly string[], label = (value: string): string => value) =>
+  [...new Set(values)]
+    .sort((a, b) => a.localeCompare(b))
+    .map((value) => ({ value, label: label(value) }));
+
+/** The choices are the ones the list has. */
+function filtersOf(learnings: readonly Learning[]): Filter<Learning>[] {
+  return [
+    {
+      key: "repo",
+      label: "Repository",
+      all: "All repositories",
+      options: choices(learnings.map(placeOf), (place) =>
+        place.includes("/") ? place : `${place} (organization)`,
+      ),
+      matches: (learning, value) => placeOf(learning) === value,
+    },
+    {
+      key: "kind",
+      label: "Kind",
+      all: "All kinds",
+      options: choices(learnings.map(({ kind }) => kind)),
+      matches: ({ kind }, value) => kind === value,
+    },
+  ];
+}
+
+const SEARCH = {
+  label: "Search learnings",
+  text: (learning: Learning) =>
+    [learning.text, placeOf(learning), kindOf(learning), learning.author].join(" "),
+};
+
+function columnsOf(
+  status: LearningStatus,
+  decisions: ReadonlyMap<string, Decision>,
+  decide: (id: string, action: "approve" | "reject") => Promise<void>,
+): Column<Learning>[] {
+  return [
+    {
+      key: "learning",
+      heading: "Learning",
+      cell: (learning) => (
+        <div
+          tabIndex={-1}
+          data-learning={learning.id}
+          data-undecided={decisions.get(learning.id)?.learning === undefined}
+        >
+          <LearningText learning={learning} />
+        </div>
+      ),
+    },
+    { key: "applies", heading: "Applies to", cell: appliesTo, sortBy: appliesTo },
+    { key: "kind", heading: "Kind", cell: kindOf, sortBy: kindOf },
+    {
+      key: "proposed",
+      heading: "Proposed",
+      sortBy: ({ createdAt }) => createdAt,
+      descending: true,
+      cell: (learning) => (
+        <div className="proposed-cell">
+          <Ago iso={learning.createdAt} />
+          <From learning={learning} />
+        </div>
+      ),
+    },
+    {
+      key: "used",
+      heading: "Used",
+      sortBy: ({ hits }) => hits,
+      descending: true,
+      cell: ({ hits, lastUsedAt }) =>
+        lastUsedAt === undefined ? (
+          count(hits)
+        ) : (
+          <>
+            {`${count(hits)}, last `}
+            <Ago iso={lastUsedAt} />
+          </>
+        ),
+    },
+    status === "retired"
+      ? {
+          key: "retired",
+          heading: "Retired",
+          sortBy: ({ retiredAt }) => retiredAt,
+          descending: true,
+          cell: ({ retiredAt }) => <Ago iso={retiredAt} />,
+        }
+      : {
+          key: "decide",
+          heading: "Decision",
+          cell: ({ id }) => (
+            <Decide
+              approve={status === "pending"}
+              decision={decisions.get(id) ?? {}}
+              onDecide={(action) => void decide(id, action)}
+            />
+          ),
+        },
+  ];
+}
+
+/** Learnings by status, to approve and reject where they are, and what was learned lately. */
 export function Learnings({
   status,
   learnings,
   activity,
 }: LearningsData & { status: LearningStatus }): ReactNode {
+  const { decisions, decide } = useDecisions();
+  const decided = [...decisions.values()].filter(({ learning }) => learning !== undefined).length;
+  // What's below was loaded before the decisions made here.
+  const statusNow = ({ id, status: loaded }: Learning): LearningStatus =>
+    decisions.get(id)?.learning?.status ?? loaded;
   return (
     <>
       <PageHeader
@@ -201,33 +415,25 @@ export function Learnings({
           ),
         )}
       </nav>
-      {learnings.length === 0 ? (
-        <EmptyState title="None">{`No ${status} learnings.`}</EmptyState>
-      ) : (
-        <Table
-          headings={[
-            "Learning",
-            "Applies to",
-            "Kind",
-            "From",
-            "Used",
-            status === "retired" ? "Retired" : "",
-          ]}
-          rows={learnings.map((learning) => [
-            <LearningText learning={learning} />,
-            appliesTo(learning),
-            kindOf(learning),
-            <From learning={learning} />,
-            `${count(learning.hits)}${learning.lastUsedAt === undefined ? "" : `, last ${when(learning.lastUsedAt)}`}`,
-            status === "retired" ? (
-              when(learning.retiredAt)
-            ) : (
-              <LearningActions learning={learning} approve={status === "pending"} />
-            ),
-          ])}
-        />
-      )}
-      <Activity activity={activity} />
+      <List
+        noun="learning"
+        rows={learnings}
+        limit={DASHBOARD_LIST_LIMITS.learnings}
+        kept="newest"
+        filters={filtersOf(learnings)}
+        search={SEARCH}
+        columns={columnsOf(status, decisions, decide)}
+        defaultSort="-proposed"
+        empty={`No ${status} learnings.`}
+        note={decided === 0 ? undefined : `${count(decided)} decided`}
+      />
+      <Activity
+        activity={{
+          ...activity,
+          learned: activity.learned.map((one) => ({ ...one, status: statusNow(one) })),
+          notFollowed: activity.notFollowed.filter((one) => statusNow(one) !== "retired"),
+        }}
+      />
     </>
   );
 }

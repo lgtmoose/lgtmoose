@@ -29,33 +29,167 @@ describe("the learnings page", () => {
     ).toEqual(["/learnings", "/learnings?status=retired"]);
   });
 
-  it("approves a pending learning, then loads the page again", async () => {
-    const sent = stubApi({ "POST /api/learnings/l1/approve": { body: {} } });
+  const IDS = ["l1", "l2", "l3"];
+  /** Three to decide, newest first. */
+  const three = IDS.map((id, index) =>
+    learning({ id, text: `Text ${id}`, createdAt: `2026-11-0${9 - index}T00:00:00Z` }),
+  );
+  const row = (id: string) => screen.getByText(`Text ${id}`).closest("tr") as HTMLElement;
+  const button = (id: string, name: string) =>
+    within(row(id)).getByRole("button", { name }) as HTMLButtonElement;
+  const says = (id: string) => within(row(id)).getByRole("status").textContent;
+  /** The text of each row shown, in order. */
+  const shown = () => [...document.querySelectorAll(".list pre")].map((text) => text.textContent);
+  /** As a click does in a browser. */
+  const press = (id: string, name: string) => {
+    button(id, name).focus();
+    fireEvent.click(button(id, name));
+  };
+  const done = (id: string, status: "active" | "retired", outcome = "done") => ({
+    body: { outcome, learning: learning({ id, status }) },
+  });
+  const counted = () => document.querySelector(".list-count")?.firstChild?.textContent;
+
+  it("decides learnings where they are, and goes on to the next", async () => {
+    const sent = stubApi({
+      "POST /api/learnings/l2/approve": done("l2", "active"),
+      "POST /api/learnings/l3/reject": done("l3", "retired"),
+      "POST /api/learnings/l1/approve": done("l1", "active"),
+    });
     const controls = fakeControls();
-    renderPage(
-      <Learnings status="pending" learnings={[learning()]} activity={NO_ACTIVITY} />,
-      controls,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(controls.reloads).toBe(1));
-    expect(sent[0]).toMatchObject({ method: "POST", path: "/api/learnings/l1/approve" });
+    renderPage(<Learnings status="pending" learnings={three} activity={NO_ACTIVITY} />, controls);
+    const focused = () => document.activeElement?.textContent;
+    press("l2", "Approve");
+    // Nothing is said before the API has answered.
+    expect(says("l2")).toBe("");
+    expect([button("l2", "Approve").disabled, button("l2", "Reject").disabled]).toEqual([
+      true,
+      true,
+    ]);
+    await waitFor(() => expect(says("l2")).toBe("Approved"));
+    expect(within(row("l2")).queryByRole("button")).toBeNull();
+    expect(focused()).toBe("Text l3");
+    expect(counted()).toBe("3 learnings · 1 decided");
+    press("l3", "Reject");
+    await waitFor(() => expect(says("l3")).toBe("Rejected"));
+    // The first again, the one left.
+    expect(focused()).toBe("Text l1");
+    press("l1", "Approve");
+    await waitFor(() => expect(says("l1")).toBe("Approved"));
+    expect(focused()).toBe("Text l1");
+    expect(shown()).toEqual(IDS.map((id) => `Text ${id}`));
+    expect(controls.reloads).toBe(0);
+    expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /api/learnings/l2/approve",
+      "POST /api/learnings/l3/reject",
+      "POST /api/learnings/l1/approve",
+    ]);
   });
 
-  it("says why a learning wasn't changed, and gives the button back", async () => {
-    stubApi({ "POST /api/learnings/l1/reject": { status: 403, body: {} } });
-    const controls = fakeControls();
-    renderPage(
-      <Learnings status="active" learnings={[learning()]} activity={NO_ACTIVITY} />,
-      controls,
+  it("says what a learning is when someone else decided it first", async () => {
+    stubApi({
+      "POST /api/learnings/l1/approve": done("l1", "retired", "unchanged"),
+      // Deleted before the API looked again.
+      "POST /api/learnings/l2/approve": { body: { outcome: "unchanged" } },
+    });
+    renderPage(<Learnings status="pending" learnings={three} activity={NO_ACTIVITY} />);
+    press("l1", "Approve");
+    await waitFor(() => expect(says("l1")).toBe("Already retired"));
+    press("l2", "Approve");
+    await waitFor(() =>
+      expect(says("l2")).toBe("That learning isn't there any more, or isn't yours to see."),
     );
+    expect(counted()).toBe("3 learnings · 1 decided");
+  });
+
+  it("says why a learning wasn't changed on its row, and gives the buttons back", async () => {
+    stubApi({
+      "POST /api/learnings/l1/reject": { status: 403, body: { error: "needs write (has read)" } },
+    });
+    const controls = fakeControls();
+    renderPage(<Learnings status="active" learnings={three} activity={NO_ACTIVITY} />, controls);
     // Active: reject only.
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
-    const reject = screen.getByRole("button", { name: "Reject" }) as HTMLButtonElement;
-    fireEvent.click(reject);
-    expect(reject.disabled).toBe(true);
-    await waitFor(() => expect(screen.getByRole("status").textContent).not.toBe(""));
-    expect(reject.disabled).toBe(false);
+    press("l1", "Reject");
+    expect(button("l1", "Reject").disabled).toBe(true);
+    await waitFor(() => expect(says("l1")).toBe("needs write (has read)"));
+    expect(button("l1", "Reject").disabled).toBe(false);
+    expect(document.activeElement).toBe(button("l1", "Reject"));
+    expect(says("l2")).toBe("");
+    expect(counted()).toBe("3 learnings");
     expect(controls.reloads).toBe(0);
+  });
+
+  it("shows the sign-in when the session has ended", async () => {
+    stubApi({ "POST /api/learnings/l1/approve": { status: 401 } });
+    const controls = fakeControls();
+    renderPage(<Learnings status="pending" learnings={three} activity={NO_ACTIVITY} />, controls);
+    press("l1", "Approve");
+    await waitFor(() => expect(controls.reloads).toBe(1));
+    expect(says("l1")).toBe("");
+  });
+
+  it("gives the lists of lately what was decided since", async () => {
+    stubApi({ "POST /api/learnings/l1/reject": done("l1", "retired") });
+    const active = learning({ status: "active" });
+    renderPage(
+      <Learnings
+        status="active"
+        learnings={[active]}
+        activity={{ days: 7, learned: [active], notFollowed: [{ ...active, notFollowed: 4 }] }}
+      />,
+    );
+    const lately = () => screen.getByRole("heading", { name: /^Learned/ }).closest("section")!;
+    expect(within(lately()).getByText("active")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await screen.findByText("Rejected");
+    expect(within(lately()).getByText("retired")).toBeTruthy();
+    expect(screen.getByText("None")).toBeTruthy();
+  });
+
+  it("filters, searches and sorts from the address, and says when older ones are left out", () => {
+    window.history.replaceState(null, "", "/learnings?status=active&repo=acme%2Fweb");
+    const learnings = [
+      learning({ id: "a", text: "A", hits: 1, createdAt: "2026-11-01T00:00:00Z" }),
+      learning({ id: "b", text: "B", repo: "acme/web", createdAt: "2026-11-02T00:00:00Z" }),
+      learning({
+        id: "c",
+        text: "C",
+        repo: undefined,
+        scope: "org",
+        kind: "context",
+        author: "cy",
+        hits: 9,
+        createdAt: "2026-11-03T00:00:00Z",
+      }),
+    ];
+    const show = (rows: typeof learnings) => {
+      cleanup();
+      renderPage(<Learnings status="active" learnings={rows} activity={NO_ACTIVITY} />);
+    };
+    show(learnings);
+    expect(shown()).toEqual(["B"]);
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(shown()).toEqual(["C", "B", "A"]);
+    expect(window.location.search).toBe("?status=active");
+    fireEvent.click(screen.getByRole("button", { name: "Used" }));
+    fireEvent.click(screen.getByRole("button", { name: "Used" }));
+    expect(shown()).toEqual(["A", "B", "C"]);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search learnings" }), {
+      target: { value: "cy" },
+    });
+    expect(shown()).toEqual(["C"]);
+    // An organization's own ones, by its name.
+    window.history.replaceState(null, "", "/learnings?status=active&repo=acme&kind=context");
+    show(learnings);
+    expect(shown()).toEqual(["C"]);
+    expect(screen.getByRole("combobox", { name: "Repository" }).textContent).toContain(
+      "acme (organization)",
+    );
+    expect(screen.queryByRole("note")).toBeNull();
+    window.history.replaceState(null, "", "/");
+    show(Array.from({ length: 200 }, (_, index) => learning({ id: `n${index}` })));
+    expect(screen.getByRole("note").textContent).toContain("This list stops at the newest 200");
   });
 
   it("shows when a retired learning was retired, and no buttons", () => {
@@ -67,7 +201,7 @@ describe("the learnings page", () => {
       />,
     );
     expect(screen.getByRole("columnheader", { name: "Retired" })).toBeTruthy();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Approve|Reject/ })).toBeNull();
   });
 
   it("lists what was learned lately and learnings not followed", () => {

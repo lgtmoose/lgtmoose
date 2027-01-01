@@ -2084,6 +2084,22 @@ pre.body {
   min-width: 16em;
 }
 
+.proposed-cell {
+  display: flex;
+  flex-direction: column;
+}
+
+.proposed-cell a {
+  white-space: nowrap;
+}
+
+/* The buttons, and under them why the API refused. */
+.decide {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
 /* Learn from history: one bootstrap's proposals. */
 .proposed + .proposed {
   margin-top: var(--space-6);
@@ -3421,6 +3437,34 @@ td .badge {
     height: auto;
     clip-path: none;
     color: var(--ink-muted);
+  }
+
+  /* A learning: its text, where it applies and its kind, when and by whom, its use, the buttons. */
+  .list .list__learning,
+  .list .list__learning ~ :is(.list__proposed, .list__used, .list__retired, .list__decide) {
+    flex-basis: 100%;
+  }
+
+  .list .list__learning ~ .list__kind {
+    order: 0;
+  }
+
+  .list :is(.list__proposed, .list__used, .list__retired)::before {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    color: var(--ink-muted);
+  }
+
+  .list .learning-text {
+    min-width: 0;
+  }
+
+  .list .proposed-cell {
+    display: inline-flex;
+    flex-flow: row wrap;
+    gap: 0 var(--space-2);
   }
 
   /* A finding: severity and category, title, path, state, pull request and when, Details. */
