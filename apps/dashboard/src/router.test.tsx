@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./router.js";
-import { stubApi, stubRadixDom } from "./testing.js";
+import { openMenu, stubApi, stubRadixDom } from "./testing.js";
 
 const ME = { login: "ada", orgs: ["acme"], repos: 1, writeRepos: 1, ownerOrgs: [], expiresAt: "" };
 const REPOS = {
@@ -11,6 +11,9 @@ const REPOS = {
 
 let nav: HTMLElement;
 let account: HTMLElement;
+
+/** The menu's links, in order. */
+const links = () => [...nav.querySelectorAll("a")].map((link) => link.getAttribute("href"));
 
 /** index.html's header and main, with the app in them. */
 function start() {
@@ -51,18 +54,17 @@ describe("the router", () => {
     expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
     expect(screen.getByText("acme/api")).toBeTruthy();
     // The navigation and account, in the header's own elements.
-    expect([...nav.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([
+    expect(links()).toEqual([
       "/",
-      "/repos",
-      "/findings",
       "/runs",
+      "/findings",
       "/learnings",
-      "/bootstrap",
+      "/repos",
       "/usage",
       "/acceptance",
       "/contributors",
     ]);
-    expect(account.textContent).toBe("ada Sign out");
+    expect(within(account).getByRole("button", { name: "Account: ada" })).toBeTruthy();
     // The page shown is the current one.
     const current = nav.querySelectorAll("[aria-current='page']");
     expect([...current].map((link) => link.textContent)).toEqual(["Repositories"]);
@@ -178,7 +180,7 @@ describe("the router", () => {
     window.history.replaceState(null, "", "/usage");
     start();
     expect((await screen.findByRole("alert")).textContent).toBe("The dashboard API answered 500.");
-    expect(nav.childElementCount).toBe(9);
+    expect(links()).toHaveLength(8);
   });
 
   it("shows a page that throws while it renders as its error, keeps the navigation, and recovers on another page", async () => {
@@ -195,8 +197,8 @@ describe("the router", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Cannot destructure property 'caps' of 'spend' as it is undefined.",
     );
-    expect(nav.childElementCount).toBe(9);
-    expect(account.textContent).toBe("ada Sign out");
+    expect(links()).toHaveLength(8);
+    expect(within(account).getByRole("button", { name: "Account: ada" })).toBeTruthy();
     go("/repos");
     expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -263,7 +265,8 @@ describe("the router", () => {
       reload,
     });
     start();
-    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    openMenu(await screen.findByRole("button", { name: "Account: ada" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
     await waitFor(() => expect(reload).toHaveBeenCalled());
     expect(sent.at(-1)).toMatchObject({ method: "POST", path: "/api/auth/logout" });
     expect(replaceState).toHaveBeenCalledWith(null, "", "/signed-out");
@@ -428,15 +431,18 @@ describe("the router", () => {
     expect(await screen.findByText("acme/api")).toBeTruthy();
     // Tenant A is owner -> Settings link visible; Organization switcher present.
     expect(nav.querySelector('a[href="/settings"]')).toBeTruthy();
-    const switcher = account.querySelector("#tenant-switcher") as HTMLSelectElement;
-    expect(switcher).toBeTruthy();
-    expect(switcher.value).toBe("tenant-a");
+    openMenu(within(account).getByRole("button", { name: "Organization: acme" }));
+    const choices = screen.getAllByRole("menuitemradio");
+    expect(choices.map((choice) => [choice.textContent, choice.ariaChecked])).toEqual([
+      ["acme", "true"],
+      ["beta", "false"],
+    ]);
 
     // Switch to Tenant B (member) -> calls POST /api/tenant, reloads data, and hides Settings link.
-    fireEvent.change(switcher, { target: { value: "tenant-b" } });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "beta" }));
     expect(await screen.findByText("beta/docs")).toBeTruthy();
     expect(seenSwitches).toEqual(["tenant-b"]);
-    expect(switcher.value).toBe("tenant-b");
+    expect(within(account).getByRole("button", { name: "Organization: beta" })).toBeTruthy();
     expect(nav.querySelector('a[href="/settings"]')).toBeNull();
   });
 });

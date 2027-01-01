@@ -135,6 +135,7 @@ async function comment(h: Harness, command: string, claimWaits = false) {
     store: {
       reviewedHead: async () =>
         runsHere().some((run) => run.reviewsCode !== false && run.capped !== true),
+      lastReviewedHead: async () => undefined,
       skippedUnread: async () => (await h.runs.skippedUnread?.("pr-1", headSha)) === true,
       incompleteReview: async () => latest()?.decision?.holds.includes("incomplete") === true,
       pendingFixClaims: async () => claimWaits,

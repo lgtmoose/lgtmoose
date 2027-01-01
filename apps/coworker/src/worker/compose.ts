@@ -108,6 +108,7 @@ import {
 import type { SlackReply } from "../links/index.js";
 import {
   CHECK_DM_NOTICE,
+  channelRefused,
   CHECK_DM_OR_ASK_NOTICE,
   CRASHED_NOTICE,
   REST_LOST_LATER_NOTICE,
@@ -119,6 +120,8 @@ import {
   type TurnDeps,
   type TurnLeases,
   type TurnResult,
+  stopsRoutine,
+  unansweredNotice,
 } from "../turn/index.js";
 import { createSpendAlert } from "./alerts.js";
 import { type Asker, askedOn, withAsked } from "./asked-at.js";
@@ -633,7 +636,10 @@ export function composeWorker(
     try {
       const notice = failedReply(job, restLost ? restLostNotice : failedNotice, restLost);
       const look = (asked: TurnJob) => lookFailed(asked, restLost);
-      await tellCrashed(notices, job, notice, look, passing, restLost);
+      await tellCrashed(notices, job, notice, look, passing, {
+        anew: restLost,
+        ...(restLost ? {} : { dm: unansweredNotice(job, settings.writes.allow.length > 0) }),
+      });
       await queue.noticed(id);
       return true;
     } catch (error) {
@@ -809,8 +815,9 @@ async function tellStopped(
 
 /**
  * Posts the notice that the turn stopped, when its worker crashed on its last attempt (NIC-2186):
- * in place of the working message it left, or as a new message (always with `anew`, for an answer that stands below the working message), unless it says so already. Throws a failure that may pass, and
- * logs any other.
+ * in place of the working message it left, or as a new message (always with `anew`, for an answer that stands below the working message), unless it says so already. When the
+ * channel takes no post from the coworker, sends the asker `dm` instead (NIC-2703). Throws a failure that may pass,
+ * and logs any other.
  */
 async function tellCrashed(
   poster: ChatPoster,
@@ -818,7 +825,7 @@ async function tellCrashed(
   notice: SlackReply,
   look: (job: TurnJob) => Promise<FailedLook>,
   passing: (error: unknown) => boolean,
-  anew = false,
+  { anew, dm }: { readonly anew: boolean; readonly dm?: string | undefined },
 ): Promise<void> {
   const { left, told } = await look(job).catch((error: unknown) => {
     if (passing(error)) throw error;
@@ -828,7 +835,15 @@ async function tellCrashed(
   const written = await endWith(poster, job, left, notice, told || anew);
   if (told || (written && !anew)) return;
   try {
-    await poster.post({ channelId: job.channelId, threadId: job.threadId }, notice);
+    await poster
+      .post({ channelId: job.channelId, threadId: job.threadId }, notice)
+      .catch(async (refused: unknown) => {
+        if (dm === undefined || !channelRefused(refused) || job.channelId.startsWith("D")) {
+          throw refused;
+        }
+        const { platform, workspaceId, userId } = job;
+        await poster.dm({ platform, workspaceId, userId }, [noticeReply(dm)]);
+      });
   } catch (error) {
     if (passing(error)) throw error;
     console.error(
@@ -862,7 +877,7 @@ async function tellOnce(call: SlackCall, job: TurnJob, text: string): Promise<vo
  * Pauses a routine whose run refused its creator, as an asker or as a guest or an account not in
  * the workspace (NIC-2168), or its channel, as shared with another workspace (NIC-2348), so it
  * doesn't post the refusal at every due time (NIC-1962). An admin turns the coworker on or allows it
- * in a channel, so a refusal for that pauses nothing. The refusal is already in the run's thread; an admin sees the reason
+ * in a channel, so a refusal for that pauses nothing. The refusal, in the run's thread, says that the routine stopped (`stopsRoutine`); an admin sees the reason
  * in `/coworker routine list`. A pause that fails is logged. Any other job or result is left alone.
  */
 export async function pauseRefusedRoutine(
@@ -870,14 +885,9 @@ export async function pauseRefusedRoutine(
   result: TurnResult,
   store: Pick<RoutineStore, "pause">,
 ): Promise<void> {
-  if (job.kind !== "routine") return;
-  const refused = result.kind === "refused-admission" ? result.reason : undefined;
-  let reason: string;
-  if (result.kind === "refused-asker" || refused === "guest" || refused === "other-workspace") {
-    reason = CREATOR_REFUSED_REASON;
-  } else if (refused === "shared-channel") {
-    reason = CHANNEL_SHARED_REASON;
-  } else return;
+  if (job.kind !== "routine" || !stopsRoutine(result)) return;
+  const shared = result.kind === "refused-admission" && result.reason === "shared-channel";
+  const reason = shared ? CHANNEL_SHARED_REASON : CREATOR_REFUSED_REASON;
   try {
     await store.pause(Number(job.routineId), reason);
   } catch (error) {

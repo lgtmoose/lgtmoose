@@ -2,7 +2,7 @@ import { decisionCounts } from "@lgtmoose/core/agent-markdown";
 import type { ReactNode } from "react";
 import { api } from "../api.js";
 import { PrLink, RouteLink, Table } from "../components.js";
-import { duration, findingsQuery, money, runProvidersLabel, when } from "../format.js";
+import { duration, findingsQuery, money, routeTitle, runProvidersLabel, when } from "../format.js";
 import type { Run } from "../types.js";
 import { Card, EmptyState, PageHeader } from "../ui/kit.js";
 import { DecisionBadge, RunStatusBadge } from "./review-badges.js";
@@ -75,9 +75,6 @@ export function Runs({
   runs: Run[];
 }): ReactNode {
   const onePr = repo !== undefined && pr !== undefined;
-  let heading = "Review runs";
-  if (onePr) heading = `Review runs on ${repo}#${pr}`;
-  else if (repo !== undefined) heading = `Review runs in ${repo}`;
   let list: ReactNode;
   if (runs.length === 0) list = <EmptyState title="No review runs yet." />;
   else if (onePr) {
@@ -124,14 +121,7 @@ export function Runs({
   }
   return (
     <>
-      <PageHeader title={heading}>
-        {onePr ? (
-          <nav className="page-links" aria-label="Related pages">
-            <RouteLink route={{ page: "findings", repo, pr }}>Findings on this PR</RouteLink>
-            <RouteLink route={{ page: "runs", repo }}>{`All of ${repo}`}</RouteLink>
-          </nav>
-        ) : undefined}
-      </PageHeader>
+      <PageHeader title={routeTitle({ page: "runs", repo, pr }) ?? ""} />
       {list}
     </>
   );

@@ -2129,6 +2129,13 @@ async function prepareRun(
     deps.log("verify decision not made: the head isn't reviewed", { runId: run.runId });
     return { runId: run.runId, superseded: true, batches: [] };
   }
+  // An override's (NIC-2196) is only for the last reviewed head too: a force-push may have moved the
+  // PR since it was asked for. On another head, it would be a review nobody asked for (NIC-2199).
+  if (job.overrideDecision === true && lastReviewed !== pr.headSha) {
+    await deps.runs.turnAwayRun(run.runId, "not_a_trigger");
+    deps.log("override not decided: the head isn't the last one reviewed", { runId: run.runId });
+    return { runId: run.runId, superseded: true, batches: [] };
+  }
   // A claims-only recheck (NIC-1206) is a `review` of a reviewed head: on another head, it's the
   // review it was asked as, and carrying a full review (NIC-1204), it's that full review.
   if (job.claimsOnly === true && (lastReviewed !== pr.headSha || job.requested !== "review")) {

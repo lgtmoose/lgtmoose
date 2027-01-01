@@ -100,7 +100,8 @@ const OUTCOME_TEXT: Record<CardOutcome, string> = {
 const FAILURE_TEXT: Record<ActionFailure, string> = {
   interrupted:
     "It stopped while it ran, so I can't tell whether the change was made. It won't run again: check before you ask again.",
-  "not-allowed": "The write rule no longer lets you make this change, so nothing was sent.",
+  "not-allowed":
+    "When I checked again before sending it, you weren't allowed to make this change, so nothing was sent. The write rule or my list of people may have changed since you asked. You can ask again; if that fails too, an admin can check both.",
   paused: "The coworker was paused, so nothing was sent.",
   "writes-off":
     "An admin turned writes off, for this source or for every source, so nothing was sent.",
@@ -113,6 +114,15 @@ const FAILURE_TEXT: Record<ActionFailure, string> = {
     "The source answered with an error, or didn't answer in time. If it didn't answer, the change may have been made: check before you ask again.",
 };
 
+/** A newer version that shares the database may store a code this one doesn't know (NIC-2712). */
+const UNKNOWN_FAILURE_TEXT =
+  "I can't tell why, or whether the change was made: check before you ask again.";
+
+function failureText(failure: string): string {
+  const known: Readonly<Record<string, string | undefined>> = FAILURE_TEXT;
+  return known[failure] ?? UNKNOWN_FAILURE_TEXT;
+}
+
 /**
  * The card once it has an outcome: the same summary, no buttons, and what became of it. A failed
  * run's card also says why (`failure`), in fixed wording. So does the message's own text, the only
@@ -124,7 +134,7 @@ export function decidedCard(
   failure?: ActionFailure,
 ): CardMessage {
   const said = OUTCOME_TEXT[outcome];
-  const why = outcome === "failed" && failure !== undefined ? ` ${FAILURE_TEXT[failure]}` : "";
+  const why = outcome === "failed" && failure !== undefined ? ` ${failureText(failure)}` : "";
   return {
     text: `${changeName(action)}: ${said}${why}`,
     blocks: [

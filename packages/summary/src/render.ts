@@ -13,7 +13,7 @@ import {
   type VerifyPlan,
   type Walkthrough,
 } from "@lgtmoose/core";
-import type { FileDiff } from "@lgtmoose/git";
+import type { FileDiff, FileKind, ModeChange } from "@lgtmoose/git";
 import {
   clearedByRegistries,
   type Plan,
@@ -22,7 +22,7 @@ import {
   type SkippedFile,
 } from "@lgtmoose/planner";
 import { clip, codeSpan, inline, inlineWithCode, link, midLine } from "./markdown.js";
-import { FULL_REVIEW_LAST, ONE_MORE_REVIEW, RECHECK_SAID } from "./own-comment.js";
+import { FILE_MODES, FULL_REVIEW_LAST, ONE_MORE_REVIEW, RECHECK_SAID } from "./own-comment.js";
 
 /** GitHub refuses issue and PR comments longer than this. */
 export const GITHUB_COMMENT_LIMIT = 65_536;
@@ -148,6 +148,11 @@ export interface SummaryInput {
    * moved since their last review on an incremental one (`coverage`).
    */
   files: readonly FileDiff[];
+  /**
+   * The mode changes of the whole PR, whatever the run read (NIC-2327). Information only: they
+   * don't count towards the decision, and `trimOwnComment` drops them from later prompts.
+   */
+  modeChanges?: readonly ModeChange[];
   /** What the run covered. Left out: the first line says nothing about coverage. */
   coverage?: SummaryCoverage;
   /** The planner's result: which files were reviewed, how closely, and which were skipped. */
@@ -659,6 +664,8 @@ export const GROUP_FILES_OVER = 10;
 // Every list and text in the status section is capped, so its least detailed form always fits
 // well under GitHub's limit however large the PR is.
 const LIST_LIMIT = 25;
+/** Most mode changes named; the rest are counted. */
+const MODES_SHOWN = 10;
 const LOCKFILE_LIMIT = 10;
 const NOTES_PER_LOCKFILE = 5;
 const NO_LONGER_CHANGED_LIMIT = 10;
@@ -1196,6 +1203,38 @@ function changesLine(
   return changed;
 }
 
+const KIND_TEXT: Record<FileKind, string> = {
+  file: "a regular file",
+  executable: "an executable file",
+  symlink: "a symbolic link",
+  submodule: "a submodule",
+};
+
+function modeText({ from, to }: ModeChange): string {
+  if (from === undefined) {
+    return `is new, and ${to === "executable" ? "executable" : KIND_TEXT[to]}`;
+  }
+  if (from === "file" && to === "executable") return "is now executable";
+  if (from === "executable" && to === "file") return "is no longer executable";
+  const before = from === "file" || from === "executable" ? "" : `, not ${KIND_TEXT[from]}`;
+  return `is now ${KIND_TEXT[to]}${before}`;
+}
+
+/**
+ * The PR's file mode changes (NIC-2327), which the diff the reviewer reads doesn't show. Paths
+ * that were something else at the base come first, then new ones.
+ */
+function renderModes(changes: readonly ModeChange[]): string {
+  const sorted = [...changes].sort(
+    (a, b) => Number(a.from === undefined) - Number(b.from === undefined) || byPath(a.path, b.path),
+  );
+  const lines = sorted
+    .slice(0, MODES_SHOWN)
+    .map((change) => `- ${codeSpan(clip(change.path, ITEM_LENGTH))} ${modeText(change)}`);
+  if (sorted.length > MODES_SHOWN) lines.push(`- …and ${sorted.length - MODES_SHOWN} more`);
+  return ["<details open>", FILE_MODES, "", ...lines, "", "</details>"].join("\n");
+}
+
 function renderChanges(input: SummaryInput, ctx: Context, detail: Detail): string {
   const files = [...input.files].sort((a, b) => byPath(a.path, b.path));
   const totals = sumCounts(files, ctx);
@@ -1562,6 +1601,7 @@ function renderAt(
     sections.push(renderWalkthrough(input.walkthrough));
   }
   sections.push(renderChanges(input, ctx, detail));
+  if ((input.modeChanges?.length ?? 0) > 0) sections.push(renderModes(input.modeChanges ?? []));
   sections.push(renderStatus(input));
   for (const notice of input.notices ?? []) sections.push(`_${midLine(clip(notice, 300))}_`);
   const ci = renderCiSignals(input);
@@ -1625,7 +1665,8 @@ const CLOSE_DETAILS = "\n\n</details>";
  * Last resort when even the least detailed comment is too long (very long ticket lists, say):
  * keeps whole lines from the top, where the headline is, and says the rest was cut. Cutting at a
  * line keeps every escape and table row intact. A `<details>` block the cut opens and doesn't
- * close is closed. Only the renderer's own fixed lines are a bare `<details>`: untrusted text is
+ * close is closed. Only the renderer's own fixed lines are a bare `<details>` or
+ * `<details open>`: untrusted text is
  * escaped.
  */
 function cutToFit(text: string, max: number): string {
@@ -1634,7 +1675,8 @@ function cutToFit(text: string, max: number): string {
   const end = text.lastIndexOf("\n", room);
   const kept = text.slice(0, end > 0 ? end : room);
   const open =
-    (kept.match(/^<details>$/gm)?.length ?? 0) - (kept.match(/^<\/details>$/gm)?.length ?? 0);
+    (kept.match(/^<details(?: open)?>$/gm)?.length ?? 0) -
+    (kept.match(/^<\/details>$/gm)?.length ?? 0);
   return `${kept}${open > 0 ? CLOSE_DETAILS : ""}\n${CUT_NOTE}`;
 }
 

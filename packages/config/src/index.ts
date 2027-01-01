@@ -176,7 +176,13 @@ export {
   type RepoConfigInput,
   type ReviewTrigger,
 } from "./repo.js";
-export { CLOUD_BEDROCK_REGIONS, egressAllowlist, providerEgressHosts } from "./egress.js";
+export {
+  CLOUD_BEDROCK_REGIONS,
+  VERIFY_ENVIRONMENT_NAME,
+  VERIFY_LOGIN_PREFIX,
+  VERIFY_RECOVERY_DAYS,
+} from "./browser.js";
+export { egressAllowlist, providerEgressHosts } from "./egress.js";
 export {
   BEDROCK_MODEL_ID,
   MODEL_ALIAS_FAMILIES,
@@ -254,8 +260,6 @@ export {
   SECRET_NAMES,
   VERIFY_ENVIRONMENT_KIND,
   VERIFY_ENVIRONMENT_TAGS,
-  VERIFY_LOGIN_PREFIX,
-  VERIFY_RECOVERY_DAYS,
   VERIFY_SECRET_PREFIX,
   VERIFY_SETTING_MAX_BYTES,
   VERIFY_SETTING_PREFIX,
@@ -270,7 +274,6 @@ export {
 export {
   REPO_FULL_NAME,
   VERIFY_ENVIRONMENT_LIMITS,
-  VERIFY_ENVIRONMENT_NAME,
   VERIFY_GITHUB_HOST_ISSUE,
   VERIFY_IMAGE_NAME,
   VERIFY_IMAGE_REGISTRY,

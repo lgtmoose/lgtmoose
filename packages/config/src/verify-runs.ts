@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { VERIFY_ENVIRONMENT_NAME } from "./browser.js";
 import { hostname, isGitHubHost } from "./hosts.js";
 
 /**
@@ -22,12 +23,6 @@ export const VERIFY_RUNNER_TASK_SIZE = { cpu: 2048, memoryMiB: 4096 } as const;
 
 /** A repository as `owner/name`. Compared without case, as GitHub does. */
 export const REPO_FULL_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
-
-/**
- * A verify environment's name: lowercase letters, digits and hyphens. It's the last part of its
- * secret's name, so it can't hold a `/`, and never `_`, so its compose file name splits cleanly.
- */
-export const VERIFY_ENVIRONMENT_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 
 /** A variable's name in a verify environment, as a shell or a `.env` file has it. */
 export const VERIFY_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;

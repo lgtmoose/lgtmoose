@@ -29,10 +29,21 @@ export function applyStoredTheme(): void {
   if (theme !== undefined) document.documentElement.dataset.theme = theme;
 }
 
-function choose(theme: Theme): void {
-  document.documentElement.dataset.theme = theme;
+/** A theme, or `system` to follow the system's. */
+export type ThemeChoice = Theme | "system";
+
+/** The choice the page shows now. */
+export function themeChoice(): ThemeChoice {
+  const theme = document.documentElement.dataset.theme;
+  return theme === "light" || theme === "dark" ? theme : "system";
+}
+
+export function chooseTheme(choice: ThemeChoice): void {
+  if (choice === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = choice;
   try {
-    window.localStorage.setItem(KEY, theme);
+    if (choice === "system") window.localStorage.removeItem(KEY);
+    else window.localStorage.setItem(KEY, choice);
   } catch {
     // Not stored: the choice holds until the page loads again.
   }
@@ -66,7 +77,7 @@ function Moon(): ReactNode {
   );
 }
 
-/** The header's button that switches between light and dark. */
+/** The sign-in page's button that switches between light and dark; signed in, the account menu does. */
 export function ThemeToggle(): ReactNode {
   const [theme, setTheme] = useState<Theme>(() => storedTheme() ?? systemTheme());
   const other: Theme = theme === "dark" ? "light" : "dark";
@@ -77,7 +88,7 @@ export function ThemeToggle(): ReactNode {
       aria-label={`Switch to the ${other} theme`}
       title={`Switch to the ${other} theme`}
       onClick={() => {
-        choose(other);
+        chooseTheme(other);
         setTheme(other);
       }}
     >

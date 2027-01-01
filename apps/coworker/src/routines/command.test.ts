@@ -13,7 +13,12 @@ import {
   routineListText,
   WEBHOOKS_UNAVAILABLE_TEXT,
 } from "./command.js";
-import type { NewRoutine, Routine, RoutineStore } from "./store.js";
+import {
+  CHANNEL_SHARED_REASON,
+  type NewRoutine,
+  type Routine,
+  type RoutineStore,
+} from "./store.js";
 import type { RoutineWebhooks } from "./webhook.js";
 
 /** A Monday morning, UTC. */
@@ -365,6 +370,35 @@ describe("routine commands (NIC-1943)", () => {
     expect(text).toContain(`"${"y".repeat(100)}"`);
     const running = routineListText([{ ...routine, pausedAt: undefined }], new Map(), 25);
     expect(running).toContain(`"${"y".repeat(80)}…"`);
+  });
+
+  it("keeps a long list under Slack's limit, with every routine and the next steps (NIC-2708)", () => {
+    const routine: Routine = {
+      id: 100,
+      platform: "slack",
+      workspaceId: "T1",
+      channelId: "C1",
+      createdBy: "U1",
+      schedule: "daily at 08:00",
+      timeZone: "UTC",
+      prompt: "&".repeat(2000),
+      nextRunAt: now,
+      pausedAt: now,
+      pausedReason: CHANNEL_SHARED_REASON,
+      webhook: true,
+      webhookReadsBody: true,
+    };
+    const routines = Array.from({ length: 50 }, (_, index) => ({ ...routine, id: 100 + index }));
+    const text = routineListText(routines, new Map(), 25);
+    expect(text.length).toBeLessThan(40_000);
+    for (const { id } of routines) expect(text).toContain(`• ${String(id)} in`);
+    expect(text).toContain("add it again in its own channel");
+    expect(text).toContain("I cut the prompts of some paused routines");
+    // A cut never leaves part of `&amp;`.
+    expect(text).toContain(`"${"&amp;".repeat(16)}…"`);
+    // The first is whole, so there is always one to deal with.
+    expect(text).toContain(`"${"&amp;".repeat(2000)}"`);
+    expect(routineListText([routine], new Map(), 25)).not.toContain("I cut the prompts");
   });
 
   it("writes a time as people in its zone read it", () => {

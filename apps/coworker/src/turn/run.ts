@@ -287,6 +287,32 @@ export const unpostedNotice = (channelId: string, held = false): string => {
   const lost = `I couldn't finish my answer in <#${channelId}>: I can't post there any more.`;
   return held ? `_${lost}_\n\n${HELD_NOTICE}` : `_${lost} Ask me again here._`;
 };
+/**
+ * Sent by DM when no try of a turn finished and its channel takes no notice (NIC-2703). Like
+ * `CRASHED_NOTICE`, it may follow an answer, and where writes are on, a try may have held a change.
+ */
+export const unansweredNotice = (job: RunJob, mayHaveWritten: boolean): string => {
+  if (job.kind === "routine") {
+    return `_A routine's run in <#${job.channelId}> failed, and I can't reply there to say so._`;
+  }
+  const lost = `Something went wrong with your question in <#${job.channelId}>, and I can't reply there.`;
+  const look = mayHaveWritten
+    ? " Look at my other messages here first: something may already be done, or be waiting for your yes or no."
+    : "";
+  return `_${lost}${look} If you have no complete answer from me, ask me here._`;
+};
+/** Whether a routine's run that ended so pauses its routine for good (`pauseRefusedRoutine`). */
+export function stopsRoutine(result: TurnResult): boolean {
+  if (result.kind === "refused-asker") return true;
+  return (
+    result.kind === "refused-admission" &&
+    ["guest", "other-workspace", "shared-channel"].includes(result.reason)
+  );
+}
+/** Ends a refusal that stops a routine: getting past it doesn't start the routine again (NIC-2710). */
+const ROUTINE_STOPPED_TEXT =
+  "*This routine has stopped, and won't start again by itself.* To have it again once this is fixed, an admin runs `/coworker routine add` in the channel it should post in, sets up its webhook again if it had one, and deletes the old one. `/coworker routine list` shows what it asks.";
+
 /** Posted after a reply when a later part failed (NIC-2146). Slack may still have taken that part. */
 export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't post all of it._";
 /** Posted once Slack is back, when `REST_LOST_NOTICE` couldn't be: maybe under later messages (NIC-2626). */
@@ -322,7 +348,7 @@ export class LeaseGivenUp extends Error {
   override readonly name = "LeaseGivenUp";
 }
 export const PAUSED_NOTICE =
-  "_I'm paused right now, so I can't answer. An admin can turn me back on._";
+  "_I'm paused right now, so I can't answer. An admin can turn me back on with `/coworker resume`._";
 export const OVER_BUDGET_NOTICE =
   "_I've reached this month's spending limit (the month is in UTC), so I can't answer now. An admin can raise the limit._";
 
@@ -492,6 +518,11 @@ export async function runChatTurn(
     return { kind: "paused" };
   }
 
+  const refuse = async (result: TurnResult, reply: string): Promise<TurnResult> => {
+    const stops = job.kind === "routine" && stopsRoutine(result);
+    await first(noticeReply(stops ? `${reply}\n${ROUTINE_STOPPED_TEXT}` : reply));
+    return result;
+  };
   let admission: Admission;
   try {
     admission = await patiently(() => deps.admission(job));
@@ -503,15 +534,13 @@ export async function runChatTurn(
     return { kind: "failed", stage: "admission" };
   }
   if (!admission.admit) {
-    await first(noticeReply(admission.reply));
-    return { kind: "refused-admission", reason: admission.reason };
+    return refuse({ kind: "refused-admission", reason: admission.reason }, admission.reply);
   }
 
   // What admission read of the asker may have expired since, so this can meet the limit too.
   const asker = await patiently(() => resolvePrincipal(deps.identity, account));
   if (!asker.ok) {
-    await first(noticeReply(asker.reply));
-    return { kind: "refused-asker", reason: asker.reason };
+    return refuse({ kind: "refused-asker", reason: asker.reason }, asker.reply);
   }
   const principal = asker.principal;
   // An admin may have paused the coworker during a wait. When this can't be read, the queue retries.

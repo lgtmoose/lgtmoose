@@ -1,4 +1,4 @@
-import { CLOUD_BEDROCK_REGIONS } from "@lgtmoose/config";
+import { CLOUD_BEDROCK_REGIONS } from "@lgtmoose/config/browser";
 import { useState, type ReactNode } from "react";
 import { SignedOut, errorText, post, send } from "../api.js";
 import { usePage } from "../page.js";

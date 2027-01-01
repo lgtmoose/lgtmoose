@@ -11,7 +11,6 @@ import type { ReviewThread } from "./threads.js";
 import { markerRun, post, postedResult } from "./post.js";
 import { prepare, readManifest, type RunManifest } from "./prepare.js";
 import { CHECK_SPEND_CAP_NOTE, memoryNamedCheckStore } from "./named-checks.js";
-import { SPEND_CAP_TITLE } from "./spend.js";
 import { runCommand } from "./run.js";
 import { planVerification } from "./verify.js";
 import {
@@ -2619,6 +2618,21 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         expect(h.runs.pause).toMatchObject({ arms: [headSha], noted: [review.prepared.runId] });
       });
 
+      it("reviews nothing once the head isn't the last one reviewed (NIC-2199)", async () => {
+        const { h } = await overridden({});
+        // A later commit was reviewed since, and a force-push went back.
+        h.runs.pr.lastReviewedSha = "e".repeat(40);
+        const { prepared, posted } = await checked(h, 2, override);
+        expect(prepared).toMatchObject({ superseded: true, batches: [] });
+        expect(posted).toBeUndefined();
+        expect(h.runs.runs.get(prepared.runId)).toMatchObject({
+          status: "turned_away",
+          turnedAway: "not_a_trigger",
+        });
+        // A `review` someone asks for there still reviews it.
+        expect((await checked(h, 3, claimsOnlyJob)).prepared.superseded).toBe(false);
+      });
+
       it.each([
         ["the PR's cap", PR_CAP, undefined],
         ["the PR's cap, which stopped the last run too", PR_CAP, "pr_runs"],
@@ -2648,15 +2662,14 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         },
       );
 
-      it("is a capped review past the PR's cap on a commit that isn't the last one reviewed", async () => {
+      it("is no capped review either, past the PR's cap on a new commit (NIC-2199)", async () => {
         const { h, spend } = await overridden(PR_CAP);
         await fixElsewhere();
         const { prepared, posted } = await checked(h, 2, override);
-        expect(prepared.batches).toEqual([]);
-        expect(posted).toMatchObject({ event: "COMMENT" });
-        expect(spend.capped.get(prepared.runId)).toBe("pr_runs");
-        const check = shadowRecords(h.objects, "check-run").at(-1);
-        expect(check).toMatchObject({ title: SPEND_CAP_TITLE });
+        expect(prepared).toMatchObject({ superseded: true, batches: [] });
+        expect(posted).toBeUndefined();
+        expect(spend.reserved.size).toBe(0);
+        expect(spend.capped.size).toBe(0);
       });
 
       it("keeps a command's rights once it takes one over", async () => {

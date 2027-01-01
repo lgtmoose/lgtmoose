@@ -3,7 +3,7 @@
  * so finding titles and bodies (model output and PR text) can't inject markup or script. Nothing
  * in src/ builds HTML from a string; a test checks.
  */
-import type { InputHTMLAttributes, MouseEventHandler, ReactNode } from "react";
+import type { AnchorHTMLAttributes, InputHTMLAttributes, ReactNode, RefAttributes } from "react";
 import { pullRequestUrl, routePath, type Route } from "./format.js";
 import { usePage } from "./page.js";
 import type { PriceWarning, SpendWarning } from "./types.js";
@@ -11,30 +11,58 @@ import type { PriceWarning, SpendWarning } from "./types.js";
 /** Only https: or same-page links; nothing that could run script. */
 const SAFE_HREF = /^(https:\/\/|#|\/(?![\s/\\]))/;
 
+type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> &
+  RefAttributes<HTMLAnchorElement> & {
+    href: string;
+    /** The link to the page now shown (`aria-current="page"`). */
+    current?: boolean;
+  };
+
 /** A link, without its `href` when that isn't an https: or same-page one. */
-export function A({
-  href,
-  rel,
-  current,
-  onClick,
-  children,
-}: {
-  href: string;
-  rel?: string;
-  /** The link to the page now shown (`aria-current="page"`). */
-  current?: boolean;
-  onClick?: MouseEventHandler<HTMLAnchorElement>;
-  children: ReactNode;
-}): ReactNode {
+export function A({ href, current, children, ...props }: LinkProps): ReactNode {
   return (
     <a
+      {...props}
       href={SAFE_HREF.test(href) ? href : undefined}
-      rel={rel}
       aria-current={current === true ? "page" : undefined}
-      onClick={onClick}
     >
       {children}
     </a>
+  );
+}
+
+/** A click that follows a link in this tab, not one that opens it elsewhere or was handled. */
+export function isPlainClick(event: {
+  button: number;
+  defaultPrevented: boolean;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+}): boolean {
+  return (
+    event.button === 0 &&
+    !event.defaultPrevented &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey
+  );
+}
+
+/** A link within the dashboard: the router shows its page without loading the document again. */
+export function LocalLink({ onClick, ...props }: LinkProps): ReactNode {
+  const { navigate } = usePage();
+  return (
+    <A
+      {...props}
+      onClick={(event) => {
+        onClick?.(event);
+        if (!isPlainClick(event)) return;
+        event.preventDefault();
+        navigate(props.href);
+      }}
+    />
   );
 }
 
@@ -48,29 +76,10 @@ export function RouteLink({
   current?: boolean;
   children: ReactNode;
 }): ReactNode {
-  const { navigate } = usePage();
-  const href = routePath(route);
   return (
-    <A
-      href={href}
-      {...(current === undefined ? {} : { current })}
-      onClick={(event) => {
-        if (
-          event.button !== 0 ||
-          event.defaultPrevented ||
-          event.metaKey ||
-          event.ctrlKey ||
-          event.shiftKey ||
-          event.altKey
-        ) {
-          return;
-        }
-        event.preventDefault();
-        navigate(href);
-      }}
-    >
+    <LocalLink href={routePath(route)} {...(current === undefined ? {} : { current })}>
       {children}
-    </A>
+    </LocalLink>
   );
 }
 

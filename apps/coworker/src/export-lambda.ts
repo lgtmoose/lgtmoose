@@ -519,7 +519,7 @@ export function forgetText(
     byIdAlone
       ? "If this id turned me on in channels, paused me or turned writes off, those records still name it."
       : "Channels they turned me on in, a pause they made and writes they turned off still name them.",
-    "Backups can keep the old rows for up to about 8 days, and a database restore can keep copies longer (see “What the coworker keeps” in the LGTMoose docs).",
+    "Backups can keep the old rows: for up to about 8 days on AWS, and in a dump you made until you delete it. A database restore can keep copies longer (see “What the coworker keeps” in the LGTMoose docs).",
   ].join("\n");
 }
 
