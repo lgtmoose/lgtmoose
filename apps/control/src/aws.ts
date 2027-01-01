@@ -117,7 +117,7 @@ import type {
   TaskTokens,
 } from "./ports.js";
 import { budgetsWithOverrides, type ResolvedBudgets } from "./spend.js";
-import { collaboratorPermission, orgRole } from "./github-access.js";
+import { collaboratorPermission, latestBranchActivity, orgRole } from "./github-access.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
 import { assumeTenantRole, s3ArtifactStore } from "./s3-store.js";
 import { drizzleChecksWaits } from "./dispatch-aws.js";
@@ -2254,6 +2254,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
         appId: app.appId,
         slug,
         permission: (target, login) => collaboratorPermission(client, target, login, log),
+        latestActivity: (target, branch) => latestBranchActivity(client, target, branch),
         // GitHub Apps can call GraphQL with the installation token.
         threads: graphQlThreadReader(
           (query, variables) => client.graphql(query, variables),

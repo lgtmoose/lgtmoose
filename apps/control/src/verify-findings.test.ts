@@ -551,6 +551,8 @@ describe("verify findings in Postgres", () => {
     const forged = await verifyRun(HEAD);
     await finish(forged.id, [failed("checkout")], "nonce-other");
     expect(await status(forged.id)).toBe("blocked");
+    // What says whether prepare checks a run again (NIC-1987).
+    expect((await runs.get(forged.id))?.requestKey).toMatch(/^k-/);
     expect(await rows()).toEqual([]);
     posted.length = 0;
     const first = await verifyRun(HEAD);
