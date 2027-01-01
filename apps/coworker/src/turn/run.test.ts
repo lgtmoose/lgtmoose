@@ -1135,6 +1135,32 @@ describe("runChatTurn", () => {
     expect(settled.at(-1)).toEqual({ id: 7, usd: 0 });
   });
 
+  it("asks the model before it has read who can see the thread (NIC-2714)", async () => {
+    const { p, log } = poster();
+    const source = audienceSource();
+    let asked = () => {};
+    const modelAsked = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const result = await runChatTurn(
+      job,
+      deps({
+        poster: p,
+        audience: {
+          ...source,
+          members: async (...args) => {
+            await modelAsked;
+            return source.members(...args);
+          },
+        },
+        model: model([callTool("partake__sales"), say("Done.")], asked),
+      }),
+      live(),
+    );
+    expect(result).toMatchObject({ kind: "answered", delivery: "thread" });
+    expect(log.at(-1)).toMatchObject({ kind: "update", text: "Done." });
+  });
+
   it("answers by DM, with no preview, when its audience can't be read at all (NIC-2062)", async () => {
     const { p, log } = poster();
     const result = await runChatTurn(

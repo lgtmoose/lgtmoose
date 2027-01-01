@@ -844,15 +844,13 @@ async function answer(
     }
     return { kind: "question-gone" };
   }
-  try {
-    // Resources aren't known yet: a field labelled for one stops the stream, and the finished
-    // reply reads the audience again with its resources.
-    startAudience = await inTime(resolveAudience(deps.audience, workspace, job.channelId, []));
-  } catch (error) {
-    logUnreadAudience(error);
-    // Unknown, as after the turn: with an empty audience the stream stops at the first label, and
-    // the audience is read again for the finished reply (NIC-2062).
-  }
+  // Only for previews, so the model doesn't wait for it: a large channel's takes seconds (NIC-2714).
+  // Resources aren't known yet: a field labelled for one stops the stream, and the finished reply
+  // reads the audience again with its resources. Until it is read, or when it can't be, it is empty,
+  // and the stream stops at the first label (NIC-2062).
+  void inTime(resolveAudience(deps.audience, workspace, job.channelId, [])).then((read) => {
+    startAudience = read;
+  }, logUnreadAudience);
   try {
     token = await deps.runs.issue(
       principal,
@@ -881,7 +879,9 @@ async function answer(
   };
   const stream = new ReplyStream({
     ...context,
-    audience: startAudience,
+    get audience() {
+      return startAudience;
+    },
     minIntervalMs: deps.previewIntervalMs,
     now,
     show: (preview) =>
@@ -1019,8 +1019,8 @@ function logFailure(stage: Stage, error: unknown): void {
 }
 
 /**
- * How long a turn may wait for who can see the thread, before the model runs (NIC-2451) and again for
- * the finished reply. In a very large channel the read can take minutes while Slack is slow. The
+ * How long a turn may read who can see the thread, for its previews (NIC-2451), and again wait for it
+ * for the finished reply. In a very large channel the read can take minutes while Slack is slow. The
  * first read only decides what may stream. After the second, what is left of the worker's time after the turn's cap
  * is for posting the answer (NIC-2440). A slow listing of the accounts may take `MAX_LIST_MS` and
  * one request (25 seconds in all), and still answer.
