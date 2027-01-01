@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MIGRATIONS_FOLDER, runMigrations } from "./migrate.js";
+import { updateTenantSpendLimits } from "./org-settings.js";
 import {
   cancelQueuedReviewsForPr,
   classifyPriorityLane,
@@ -174,6 +175,53 @@ describe.skipIf(adminUrl === undefined)(
         now,
       });
       expect(retry.acquired).toBe(true);
+    });
+
+    it("gives a month's new pool row the limits an owner saves at the same moment (NIC-2724)", async () => {
+      const now = new Date("2027-03-01T09:00:00Z");
+      const acquire = () =>
+        tryAcquirePoolDispatchSlot(db, {
+          tenantId: TENANT_1,
+          repo: "acme/app",
+          actor: "dev",
+          units: 1,
+          now,
+        });
+      await updateTenantSpendLimits(db, TENANT_1, { overageEnabled: true, overageCapUsd: 20 }, now);
+      // The save has written its limits, but not committed them yet.
+      const save = await adminPool.connect();
+      try {
+        await save.query("begin");
+        await save.query(
+          `update tenants set limits = limits || '{"overageEnabled": false, "overageCapUsd": 5}' where id = $1`,
+          [TENANT_1],
+        );
+        let done = false;
+        const first = acquire().finally(() => (done = true));
+        // The month's first review waits for it, or has gone on without it.
+        await vi.waitFor(async () => {
+          const { rows } = await adminPool.query(
+            "select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+          );
+          expect(done || rows.length > 0).toBe(true);
+        });
+        await save.query("commit");
+        const result = await first;
+        expect(result.snapshot).toMatchObject({ overageEnabled: false, overageUnitsCap: 20 });
+      } finally {
+        save.release();
+      }
+
+      // One review's locks don't hold up the next one's read of the limits.
+      const reader = await adminPool.connect();
+      try {
+        await reader.query("begin");
+        await reader.query("select 1 from tenants where id = $1 for share", [TENANT_1]);
+        expect((await acquire()).acquired).toBe(true);
+      } finally {
+        await reader.query("rollback");
+        reader.release();
+      }
     });
 
     it("refills burst capacity only on working days (Mon-Fri UTC) and enforces fair per-repo/per-person daily sub-limits", async () => {

@@ -288,15 +288,18 @@ export type AcquirePoolSlotResult =
       snapshot: PoolAllowanceSnapshot;
     };
 
+/** `lock` keeps the limits as read until `tx` ends. Take it before any lock on the pool row. */
 async function readAllowanceConfigInTx(
   tx: Database,
   tenantId: string,
+  { lock = false }: { lock?: boolean } = {},
 ): Promise<PoolAllowanceConfig> {
-  const [tenantRow] = await tx
+  const query = tx
     .select({ plan: tenants.plan, limits: tenants.limits })
     .from(tenants)
     .where(eq(tenants.id, tenantId))
     .limit(1);
+  const [tenantRow] = await (lock ? query.for("share") : query);
   if (tenantRow === undefined) {
     return { ...DEFAULT_POOL_ALLOWANCES.pro, overageEnabled: false };
   }
@@ -451,7 +454,9 @@ export async function acquirePoolDispatchSlotInTx(
   const units = roundUnits(input.units);
   const period = getBillingPeriodKey(now);
   const today = utcDateString(now);
-  const defaults = await readAllowanceConfigInTx(tx, input.tenantId);
+  // Locked: a save of the limits between this and the insert would find no pool row to update, and
+  // the month's row would keep the old ones (NIC-2724). Reviews share the lock with each other.
+  const defaults = await readAllowanceConfigInTx(tx, input.tenantId, { lock: true });
 
   const initialBurst = isWorkingDayUtc(now)
     ? Math.min(defaults.burstBucketCapacity, defaults.monthlyUnitsLimit)
