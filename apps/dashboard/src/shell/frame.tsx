@@ -101,19 +101,19 @@ function tabText(tab: Route, team: number): ReactNode {
   );
 }
 
+const isCurrent = (tab: Route, route: Route): boolean =>
+  tab.page === "contributors" && route.page === "contributors"
+    ? tab.view === route.view
+    : tab.page === route.page;
+
 /** `team`: for an owner whose Contributors page shows one, how many need to store credentials. */
 export function PageTabs({ route, team }: { route: Route; team?: number | undefined }): ReactNode {
   const found = tabsOf(route, team !== undefined);
   if (found === undefined) return undefined;
-  const here = routePath(route);
   return (
     <nav className="page-tabs" aria-label={found.label}>
       {found.tabs.map((tab) => (
-        <RouteLink
-          key={routePath(tab)}
-          route={tab}
-          current={tab.page === "learnings" ? tab.page === route.page : routePath(tab) === here}
-        >
+        <RouteLink key={routePath(tab)} route={tab} current={isCurrent(tab, route)}>
           {tabText(tab, team ?? 0)}
         </RouteLink>
       ))}

@@ -694,6 +694,42 @@ describe("the tabs of Contributors", () => {
     expect(sent.map(({ path }) => path)).toEqual(["/api/me", "/api/contributors"]);
   });
 
+  it("don't show one organization's count for the next, even when its page can't load", async () => {
+    let active = "tenant-a";
+    const tenants = [
+      { tenantId: "tenant-a", login: "acme", role: "owner" },
+      { tenantId: "tenant-b", login: "beta", role: "owner" },
+    ];
+    const owner = answers(true);
+    stubApi({
+      ...owner,
+      "GET /api/me": () => ({
+        body: {
+          ...owner["GET /api/me"].body,
+          multiTenant: true,
+          activeTenantId: active,
+          activeRole: "owner",
+          tenants,
+        },
+      }),
+      "POST /api/tenant": () => {
+        active = "tenant-b";
+        return { body: { activeTenantId: active } };
+      },
+      "GET /api/contributors": () =>
+        active === "tenant-a" ? owner["GET /api/contributors"] : { status: 500 },
+    });
+    window.history.replaceState(null, "", "/contributors");
+    start();
+    await token();
+    expect(tabs()?.textContent).toContain("2 need attention");
+    openMenu(within(account).getByRole("button", { name: "Organization: acme" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "beta" }));
+    await within(account).findByRole("button", { name: "Organization: beta" });
+    await screen.findByText("The dashboard API answered 500.");
+    expect(tabs()?.textContent).toBe("Your credentialsTeam");
+  });
+
   it("have the first one in the account's menu", async () => {
     stubApi({ ...answers(false), "GET /api/repos": { body: REPOS } });
     window.history.replaceState(null, "", "/repos");
