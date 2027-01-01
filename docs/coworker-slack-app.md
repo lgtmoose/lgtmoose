@@ -26,6 +26,16 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 7. In a channel where people should be able to ask, invite the bot (`/invite @Coworker`), and an admin (`coworker.admins`) runs `/coworker on`. DMs always work. If you set `coworker.alertChannel`, invite the bot there too.
 8. An admin adds each person who may ask, themselves included: `/coworker people add @person`. The coworker refuses anyone who isn't on this list, admins too. `/coworker people list` shows who is on it, up to 100, and `/coworker people list <text>` only those whose email contains the text. `/coworker people remove @person` takes someone off. To also delete what the coworker keeps about them, use `/coworker forget @person` instead.
 
+## If commands work but mentions and DMs get no answer
+
+Slack may have turned off the app's events after an outage. It does that when [more than 95% of deliveries fail within 60 minutes](https://docs.slack.dev/apis/events-api/), for an app that gets at least 1,000 events an hour. A large workspace can send that many, as the app gets an event for each change to anyone's profile. Commands and buttons don't use events, so they still work. Slack emails the app's owner; the coworker can't tell.
+
+1. Check that the coworker can be reached again: `/coworker spend` answers an admin.
+2. In [your Slack apps](https://api.slack.com/apps), open the app, choose **Event Subscriptions**, and follow the prompts to turn events on again.
+3. Mention the coworker to check.
+
+People have to ask again what they asked meanwhile. If someone's Slack account was deactivated meanwhile, their sign-ins to custom sources are still stored, unused: an admin runs `/coworker people remove` with their email, which deletes them.
+
 ## If you make the app again
 
 A new app has new credentials and a new bot user, which is in no channel. In a channel the bot isn't in, a routine's next run pauses it for good, and follow-ups are turned off. So keep the coworker paused until the new bot is invited.

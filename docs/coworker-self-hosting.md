@@ -169,6 +169,17 @@ The person who asked sees a short notice, and the worker logs `coworker: the mod
 
 With no `status` and the `reason` `no AWS credentials found`, the worker on Bedrock couldn't read its AWS key: check `secrets/coworker-aws` and the override, as in [Using Bedrock](#using-bedrock).
 
+## Removing it
+
+The steps end in deleting the coworker's data, which can't be undone unless you keep a dump and `secrets/`.
+
+1. Ask each person who connected a custom source to run `/coworker disconnect <name>`. Once the database is gone, only they can end the coworker's access, in the source's own settings.
+2. In `deploy/coworker`, run `docker compose down -v`. It deletes the containers, their logs and the database.
+3. In [your Slack apps](https://api.slack.com/apps), open the coworker's app and delete it, under **Basic Information**. Its messages stay in Slack.
+4. Revoke what was made for the coworker alone: the model's API key or the Bedrock user's AWS key, and each source's tokens ([where each comes from](coworker-revoke.md#what-the-coworker-holds)).
+5. Delete `secrets/`, `.env`, `coworker.config.json` and any `compose.override.yaml`, with the copies you kept of them, and every dump: dumps hold what people asked.
+6. Remove the host's proxy entry and its DNS name, if nothing else uses them.
+
 ## Using Bedrock
 
 The worker can call the model on Amazon Bedrock with an AWS access key instead of the team's API key. The setup below hasn't been run against Bedrock.
