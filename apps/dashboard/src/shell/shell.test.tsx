@@ -1,0 +1,250 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../router.js";
+import { openMenu, stubApi, stubRadixDom } from "../testing.js";
+import type { Me } from "../types.js";
+import { navGroups } from "./nav.js";
+import { applyStoredSidebar } from "./sidebar.js";
+
+/** What's around every page: the menu, the drawer, the breadcrumbs, the tabs and loading. */
+
+const ME: Me = {
+  login: "ada",
+  orgs: ["acme"],
+  repos: 1,
+  writeRepos: 1,
+  ownerOrgs: [],
+  expiresAt: "",
+};
+const REPOS = { repos: [{ repo: "acme/api", openFindings: 3, blocking: 1 }] };
+
+/** index.html's elements, with the app in them. */
+function start() {
+  const slot = (tag: string, id: string) => {
+    const element = document.createElement(tag);
+    element.id = id;
+    document.body.append(element);
+    return element;
+  };
+  const tools = slot("div", "tools");
+  const organization = slot("div", "organization");
+  const nav = slot("nav", "nav");
+  const account = slot("div", "account");
+  const main = slot("main", "main");
+  main.tabIndex = -1;
+  render(<App nav={nav} account={account} organization={organization} tools={tools} />, {
+    container: main,
+  });
+  return { nav, account, organization, main };
+}
+
+/** A `fetch` that answers `/api/me`, and holds every other call until `answer` is given it. */
+function heldApi() {
+  const held = new Map<string, (response: Response) => void>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((path: string) =>
+      path === "/api/me"
+        ? Promise.resolve(Response.json(ME))
+        : new Promise<Response>((resolve) => held.set(path, resolve)),
+    ),
+  );
+  return async (path: string, body: unknown) => {
+    await waitFor(() => expect(held.has(path)).toBe(true));
+    await act(async () => held.get(path)?.(Response.json(body)));
+  };
+}
+
+beforeAll(stubRadixDom);
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.history.replaceState(null, "", "/repos");
+});
+
+afterEach(() => {
+  cleanup();
+  document.body.replaceChildren();
+  delete document.documentElement.dataset.sidebar;
+  delete document.documentElement.dataset.theme;
+  window.history.replaceState(null, "", "/");
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("the menu", () => {
+  const shape = (me: Me) =>
+    navGroups(me, [], undefined).map((group) => [
+      group.label,
+      ...group.items.map((item) => item.label),
+    ]);
+
+  it("groups the pages, without the ones only an owner or several tenants have", () => {
+    expect(shape(ME)).toEqual([
+      [undefined, "Overview"],
+      ["Reviews", "Runs", "Findings", "Learnings", "Repositories"],
+      ["Insights", "Usage", "Acceptance"],
+      ["Organization", "Contributors"],
+    ]);
+    const owner: Me = { ...ME, ownerOrgs: ["acme"], multiTenant: true, activeRole: "owner" };
+    expect(shape(owner)[0]).toEqual([undefined, "Overview", "Welcome"]);
+    expect(shape(owner)[3]).toEqual(["Organization", "Contributors", "Settings"]);
+    // Not an owner of the organization shown, whatever else they own.
+    expect(shape({ ...owner, activeRole: "member" })[3]).toEqual(["Organization", "Contributors"]);
+  });
+
+  it("marks Learnings as the page shown on Learn from history", () => {
+    const current = navGroups(ME, [], { page: "bootstrap" })
+      .flatMap((group) => group.items)
+      .filter((item) => item.current);
+    expect(current.map((item) => item.label)).toEqual(["Learnings"]);
+  });
+
+  it("collapses to icons, and keeps that and the links' names", async () => {
+    stubApi({ "GET /api/me": { body: ME }, "GET /api/repos": { body: REPOS } });
+    const { nav } = start();
+    fireEvent.click(await screen.findByRole("button", { name: "Collapse sidebar" }));
+    expect(document.documentElement.dataset.sidebar).toBe("collapsed");
+    expect(within(nav).getByRole("link", { name: "Runs" })).toBeTruthy();
+    delete document.documentElement.dataset.sidebar;
+    applyStoredSidebar();
+    expect(document.documentElement.dataset.sidebar).toBe("collapsed");
+    fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    applyStoredSidebar();
+    expect(document.documentElement.dataset.sidebar).toBeUndefined();
+  });
+
+  it("opens in a drawer, which Escape closes and a link closes as it goes", async () => {
+    stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/repos": { body: REPOS },
+      "GET /api/runs": { body: { runs: [] } },
+    });
+    start();
+    const button = await screen.findByRole("button", { name: "Open menu" });
+    button.focus();
+    fireEvent.click(button);
+    const drawer = screen.getByRole("dialog", { name: "Menu" });
+    expect(drawer.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(drawer, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    fireEvent.click(button);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("link", { name: "Runs" }));
+    expect(await screen.findByRole("heading", { name: "Review runs" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("changes the theme from the account menu, and back to the system's", async () => {
+    stubApi({ "GET /api/me": { body: ME }, "GET /api/repos": { body: REPOS } });
+    start();
+    openMenu(await screen.findByRole("button", { name: "Account: ada" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Dark" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(window.localStorage.getItem("lgtmoose.theme")).toBe("dark");
+    // Still open, to see the change and choose again.
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "System" }));
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    expect(window.localStorage.getItem("lgtmoose.theme")).toBeNull();
+  });
+
+  it("names the one organization someone is in, without a menu", async () => {
+    const tenants = [{ tenantId: "t1", login: "acme", role: "member" }];
+    stubApi({
+      "GET /api/me": { body: { ...ME, multiTenant: true, activeTenantId: "t1", tenants } },
+      "GET /api/repos": { body: REPOS },
+    });
+    const { organization } = start();
+    await waitFor(() => expect(organization.textContent).toContain("Organization: acme"));
+    expect(within(organization).queryByRole("button")).toBeNull();
+  });
+});
+
+describe("around a page", () => {
+  it("links a pull request's runs to what's above it and to its findings", async () => {
+    window.history.replaceState(null, "", "/runs?repo=acme%2Fapi&pr=7");
+    stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/runs?repo=acme%2Fapi&pr=7": { body: { runs: [] } },
+    });
+    start();
+    const crumbs = within(await screen.findByRole("navigation", { name: "Breadcrumbs" }));
+    expect(crumbs.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Reviews",
+      "Runs",
+      "acme/api",
+      "#7",
+    ]);
+    expect(crumbs.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      "/runs",
+      "/runs?repo=acme%2Fapi",
+    ]);
+    const tabs = within(screen.getByRole("navigation", { name: "acme/api#7" }));
+    expect(tabs.getByRole("link", { name: "Findings" }).getAttribute("href")).toBe(
+      "/findings?repo=acme%2Fapi&pr=7",
+    );
+    expect(tabs.getByRole("link", { name: "Runs" }).getAttribute("aria-current")).toBe("page");
+    await waitFor(() => expect(document.title).toBe("Review runs on acme/api#7 · LGTMoose"));
+  });
+
+  it("shows the next page's outline at once, and a page loading itself again until it's done", async () => {
+    const answer = heldApi();
+    const { nav, main } = start();
+    await answer("/api/repos", REPOS);
+    expect(screen.getByText("acme/api")).toBeTruthy();
+    // The same page again: it stays.
+    fireEvent.click(within(nav).getByRole("link", { name: "Repositories" }));
+    expect(screen.getByText("acme/api")).toBeTruthy();
+    await answer("/api/repos", REPOS);
+    // Another: its outline, and the menu on it, before its answer.
+    fireEvent.click(within(nav).getByRole("link", { name: "Runs" }));
+    expect(screen.queryByText("acme/api")).toBeNull();
+    expect(main.querySelector(".skeleton")?.textContent).toBe("Review runs");
+    expect(within(nav).getByRole("link", { current: "page" }).textContent).toBe("Runs");
+    expect(screen.getByRole("status").textContent).toBe("Loading…");
+    await answer("/api/runs", { runs: [] });
+    expect(screen.getByRole("heading", { name: "Review runs" })).toBeTruthy();
+    expect(main.querySelector(".skeleton")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("Review runs");
+  });
+
+  it("keeps a failed page's title, and loads it again with Try again", async () => {
+    let status = 500;
+    stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/repos": () => ({ status, body: REPOS }),
+    });
+    const { main } = start();
+    expect((await screen.findByRole("alert")).textContent).toBe("The dashboard API answered 500.");
+    expect(screen.getByRole("heading", { level: 1, name: "Repositories" })).toBeTruthy();
+    status = 200;
+    const retry = screen.getByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(await screen.findByText("acme/api")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    // The button is gone: the keyboard goes on from the page.
+    expect(document.activeElement).toBe(main);
+  });
+
+  it("starts a page at its top, and goes back to where the last one was scrolled", async () => {
+    stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/repos": { body: REPOS },
+      "GET /api/runs": { body: { runs: [] } },
+    });
+    let scrollY = 0;
+    vi.spyOn(window, "scrollY", "get").mockImplementation(() => scrollY);
+    vi.stubGlobal("scrollTo", (_x: number, y: number) => (scrollY = y));
+    const { nav } = start();
+    await screen.findByText("acme/api");
+    scrollY = 600;
+    fireEvent.click(within(nav).getByRole("link", { name: "Runs" }));
+    await screen.findByRole("heading", { name: "Review runs" });
+    expect(scrollY).toBe(0);
+    act(() => window.history.back());
+    await screen.findByText("acme/api");
+    expect(scrollY).toBe(600);
+  });
+});

@@ -1,7 +1,14 @@
 import { useState, type ReactNode } from "react";
 import { SignedOut, api, errorText, post } from "../api.js";
 import { PrLink, RouteLink, Table } from "../components.js";
-import { count, LEARNING_STATUSES, learningRefusal, when, type LearningStatus } from "../format.js";
+import {
+  count,
+  LEARNING_STATUSES,
+  learningRefusal,
+  routeTitle,
+  when,
+  type LearningStatus,
+} from "../format.js";
 import { usePage } from "../page.js";
 import type { Learning, LearningActivity } from "../types.js";
 import { Badge, Button, EmptyState, PageHeader } from "../ui/kit.js";
@@ -19,12 +26,6 @@ export async function loadLearnings(status: LearningStatus): Promise<LearningsDa
   ]);
   return { learnings, activity };
 }
-
-const STATUS_HEADINGS: Record<LearningStatus, string> = {
-  pending: "Learnings waiting for approval",
-  active: "Active learnings",
-  retired: "Retired learnings",
-};
 
 /**
  * A button that POSTs `path`, then loads the page again, or says why not in `say` (`refusal`
@@ -187,7 +188,7 @@ export function Learnings({
   return (
     <>
       <PageHeader
-        title={STATUS_HEADINGS[status]}
+        title={routeTitle({ page: "learnings", status }) ?? ""}
         description="Approving needs write access to the repository, or owning the organization for an org-wide learning, as GitHub said when you signed in. Rejecting retires a learning; its history stays."
       />
       <nav className="segmented" aria-label="Learning status">

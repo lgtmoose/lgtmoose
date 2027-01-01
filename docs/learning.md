@@ -71,7 +71,7 @@ A new install knows only your conventions files, so its first reviews are its no
 
 ### Starting one
 
-- **On the dashboard:** open **Learn from history** and choose **Learn from history** next to a repository. You need write access to it. **Read older PRs** carries on below the oldest PR the last bootstrap read.
+- **On the dashboard:** open **Learnings**, then its **Learn from history** tab, and choose **Learn from history** next to a repository. You need write access to it. **Read older PRs** carries on below the oldest PR the last bootstrap read.
 - **From the CLI, on AWS:**
 
   ```bash

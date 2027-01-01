@@ -165,6 +165,48 @@ export function routePath(route: Route): string {
   return route.pr !== undefined ? `${repo}&pr=${route.pr}` : repo;
 }
 
+const LEARNING_TITLES: Readonly<Record<LearningStatus, string>> = {
+  pending: "Learnings waiting for approval",
+  active: "Active learnings",
+  retired: "Retired learnings",
+};
+
+/** A page's title, from its address alone; an extension's page has its own. */
+export function routeTitle(route: Route): string | undefined {
+  switch (route.page) {
+    case "overview":
+      return "Overview";
+    case "welcome":
+      return "Welcome to LGTMoose Cloud";
+    case "repos":
+      return "Repositories";
+    case "findings":
+      if (route.repo === undefined) return "Open findings";
+      return route.pr === undefined
+        ? `Open findings in ${route.repo}`
+        : `Findings on ${route.repo}#${route.pr}`;
+    case "runs":
+      if (route.repo === undefined) return "Review runs";
+      return route.pr === undefined
+        ? `Review runs in ${route.repo}`
+        : `Review runs on ${route.repo}#${route.pr}`;
+    case "learnings":
+      return LEARNING_TITLES[route.status];
+    case "usage":
+      return "Provider usage";
+    case "acceptance":
+      return "Acceptance by rule category";
+    case "bootstrap":
+      return "Learn from history";
+    case "contributors":
+      return "Contributors";
+    case "settings":
+      return "Settings";
+    default:
+      return undefined;
+  }
+}
+
 /**
  * The findings or runs API's query for a page: all, one repository's, or one pull request's.
  */

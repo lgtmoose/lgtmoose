@@ -2,6 +2,7 @@ import {
   Component,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -9,18 +10,20 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { SignedOut, api, errorText, post } from "./api.js";
-import { A, RouteLink } from "./components.js";
-import {
-  normalizeExtensionPathname,
-  visibleExtensionNavItems,
-  type DashboardExtension,
-  type DashboardExtensionRoute,
-  type DashboardNavItem,
+import { isPlainClick, RouteLink } from "./components.js";
+import type {
+  DashboardExtension,
+  DashboardExtensionRoute,
+  DashboardNavItem,
 } from "./extensions.js";
-import { legacyHashToPath, parseRoute, safeRootPath, signInHref, type Route } from "./format.js";
+import { legacyHashToPath, parseRoute, routeTitle, signInHref, type Route } from "./format.js";
 import { PageProvider, type PageControls } from "./page.js";
+import { Breadcrumbs, PageError, PageSkeleton, PageTabs } from "./shell/frame.js";
+import { AccountMenu, OrgSwitcher } from "./shell/menus.js";
+import { isActiveOwner, navGroups, NavLinks, type NavGroup } from "./shell/nav.js";
+import { CollapseButton, Drawer, useCollapsed } from "./shell/sidebar.js";
 import type { ByoAlert, Me } from "./types.js";
-import { Button } from "./ui/kit.js";
+import { ThemeToggle } from "./ui/theme.js";
 import { Acceptance, loadAcceptance } from "./views/acceptance.js";
 import { BootstrapPage, loadBootstrap } from "./views/bootstrap.js";
 import { byoKindLabel } from "./views/byo-keys.js";
@@ -42,10 +45,6 @@ export type { DashboardExtension, DashboardExtensionRoute, DashboardNavItem };
  * usage and acceptance for the repositories the signed-in person can see. The URL pathname and query
  * name the page (`parseRoute`); every API call goes to /api on this same origin.
  */
-
-function isActiveOwner(me: Me): boolean {
-  return me.activeRole === undefined ? me.ownerOrgs.length > 0 : me.activeRole === "owner";
-}
 
 function readLocation(): string {
   const pathname = window.location.pathname || "/";
@@ -116,146 +115,15 @@ async function loadPage(
   }
 }
 
-function extensionNavHref(rawHref: string, fallbackPathname: string): string {
-  return (
-    legacyHashToPath(rawHref) ?? safeRootPath(rawHref) ?? safeRootPath(fallbackPathname) ?? "/"
-  );
-}
-
-/**
- * The navigation, the Overview first; Settings only for an owner of an allowed org, who can
- * change them.
- */
-function Nav({
-  me,
-  page,
-  activePathname,
-  extensions,
-  navigate,
-}: {
-  me: Me;
-  page: Route["page"] | undefined;
-  activePathname?: string | undefined;
-  extensions: readonly DashboardExtension[];
-  navigate: (to: string) => void;
-}): ReactNode {
-  const link = (route: Route, text: string) => (
-    <RouteLink route={route} current={route.page === page}>
-      {text}
-    </RouteLink>
-  );
-  const extLinks = visibleExtensionNavItems(extensions, me);
-  return (
-    <>
-      {link({ page: "overview" }, "Overview")}
-      {me.multiTenant === true ? link({ page: "welcome" }, "Welcome") : undefined}
-      {link({ page: "repos" }, "Repositories")}
-      {link({ page: "findings", repo: undefined }, "Open findings")}
-      {link({ page: "runs", repo: undefined }, "Review runs")}
-      {link({ page: "learnings", status: "pending" }, "Learnings")}
-      {link({ page: "bootstrap" }, "Learn from history")}
-      {link({ page: "usage" }, "Usage")}
-      {link({ page: "acceptance" }, "Acceptance")}
-      {link({ page: "contributors" }, "Contributors")}
-      {extLinks.map(({ extensionId, item, pathname }) => {
-        const href = extensionNavHref(item.href, pathname);
-        return (
-          <A
-            key={`${extensionId}:${item.id}`}
-            href={href}
-            current={page === "extension" && activePathname === pathname}
-            onClick={(event) => {
-              if (
-                event.button !== 0 ||
-                event.defaultPrevented ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey
-              ) {
-                return;
-              }
-              event.preventDefault();
-              navigate(href);
-            }}
-          >
-            {item.label}
-          </A>
-        );
-      })}
-      {isActiveOwner(me) ? link({ page: "settings" }, "Settings") : undefined}
-    </>
-  );
-}
-
-function Account({
-  me,
-  switching,
-  onSwitchTenant,
-}: {
-  me: Me;
-  switching: boolean;
-  onSwitchTenant: (tenantId: string) => void;
-}): ReactNode {
-  const tenants = me.tenants ?? [];
-  const activeTenantId = me.activeTenantId ?? tenants[0]?.tenantId ?? "";
-  return (
-    <>
-      {tenants.length > 1 ? (
-        <div className="account__org-wrap">
-          <label className="account__org-label" htmlFor="tenant-switcher">
-            Organization
-          </label>
-          <select
-            id="tenant-switcher"
-            className="account__org-select"
-            value={activeTenantId}
-            disabled={switching}
-            onChange={(event) => onSwitchTenant(event.target.value)}
-          >
-            {tenants.map((tenant) => (
-              <option key={tenant.tenantId} value={tenant.tenantId}>
-                {tenant.login}
-              </option>
-            ))}
-          </select>
-        </div>
-      ) : null}
-      {tenants.length === 1 && tenants[0] !== undefined ? (
-        <span className="account__org">{tenants[0].login}</span>
-      ) : null}
-      <div className="account__user">
-        <span className="account__login" data-initial={me.login.charAt(0).toUpperCase()}>
-          {`${me.login} `}
-        </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            void fetch("/api/auth/logout", {
-              method: "POST",
-              credentials: "same-origin",
-              headers: { "content-type": "application/json" },
-              body: "{}",
-            }).finally(() => {
-              window.history.replaceState(null, "", "/signed-out");
-              window.location.reload();
-            });
-          }}
-        >
-          Sign out
-        </Button>
-      </div>
-    </>
-  );
-}
-
 /**
  * Shows a page that throws while it renders as its error, in place of the page. Without it React
  * removes the whole root, navigation and account included. The router keys it by load, so a new
  * page starts without the last one's error.
  */
-class PageBoundary extends Component<{ children: ReactNode }, { error?: unknown }> {
+class PageBoundary extends Component<
+  { title: string | undefined; onRetry: () => void; children: ReactNode },
+  { error?: unknown }
+> {
   override state: { error?: unknown } = {};
 
   static getDerivedStateFromError(error: unknown): { error: unknown } {
@@ -264,7 +132,11 @@ class PageBoundary extends Component<{ children: ReactNode }, { error?: unknown 
 
   override render(): ReactNode {
     return "error" in this.state ? (
-      <p role="alert">{errorText(this.state.error)}</p>
+      <PageError
+        title={this.props.title}
+        message={errorText(this.state.error)}
+        onRetry={this.props.onRetry}
+      />
     ) : (
       this.props.children
     );
@@ -274,12 +146,13 @@ class PageBoundary extends Component<{ children: ReactNode }, { error?: unknown 
 /** What `<main>` shows: a page from one load, and a message about a change made on it. */
 interface Shown {
   load: number;
-  page: ReactNode;
+  /** The load's page, or how it failed; none while it's loading. */
+  page?: { content: ReactNode } | { error: unknown };
   notice?: string;
-  /** The route it's for, for the navigation's current link. */
-  route?: Route["page"];
-  /** Normalized pathname for highlighting matching extension nav items. */
-  pathname?: string;
+  /** The page it's for, for the menu, the breadcrumbs and the tabs; none before the first. */
+  route?: Route;
+  /** Where to scroll to once it's shown; left where it is when undefined. */
+  scroll?: number | undefined;
 }
 
 const EMPTY_EXTENSIONS: readonly DashboardExtension[] = [];
@@ -319,75 +192,113 @@ function ByoErrorBanner({
   );
 }
 
+/** The link text of an extension's page, which its route doesn't say. */
+function extensionName(groups: readonly NavGroup[], route: Route | undefined): string | undefined {
+  if (route?.page !== "extension") return undefined;
+  return groups.flatMap((group) => group.items).find((item) => item.current)?.label;
+}
+
 /**
  * The router: loads the page the URL names, on start, on every History popstate/pushState
- * navigation and when a page asks (`reload`), and shows it in place of the last once it's loaded.
- * A load that another has since overtaken is dropped. The navigation and account go in the header's
- * own elements.
+ * navigation and when a page asks (`reload`). Another page's outline shows at once, and the page
+ * once it's loaded; a page loading itself again stays until then. A load that another has since
+ * overtaken is dropped. The menu, the account, the organization and the sidebar's buttons go in
+ * index.html's own elements; without one for the organization, it goes with the account.
  */
 export function App({
   nav,
   account,
+  organization = account,
+  tools,
   extensions = EMPTY_EXTENSIONS,
 }: {
   nav: Element;
   account: Element;
+  organization?: Element;
+  tools?: Element;
   extensions?: readonly DashboardExtension[];
 }): ReactNode {
   const [me, setMe] = useState<Me>();
   const [switchingTenant, setSwitchingTenant] = useState(false);
-  const [shown, setShown] = useState<Shown>({
-    load: 0,
-    page: <p className="muted">Loading…</p>,
-  });
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [collapsed, toggleCollapsed] = useCollapsed();
+  const [shown, setShown] = useState<Shown>({ load: 0 });
   const extensionsRef = useRef(extensions);
   extensionsRef.current = extensions;
   const renders = useRef(0);
+  const signedIn = useRef(false);
+  /** The address last asked for, and how far down each one left was scrolled. */
+  const address = useRef<string>(undefined);
+  const scrolls = useRef(new Map<string, number>());
 
   const onByoAlerts = useCallback((alerts: ByoAlert[]) => {
     setMe((now) => (now === undefined ? undefined : { ...now, byoAlerts: alerts }));
   }, []);
 
-  const render = useCallback(async (): Promise<void> => {
-    const activeExtensions = extensionsRef.current;
-    renders.current += 1;
-    const load = renders.current;
-    const current = () => renders.current === load;
-    const legacyPath = legacyHashToPath(window.location.hash || "");
-    if (legacyPath !== undefined && typeof window.history?.replaceState === "function") {
-      window.history.replaceState(null, "", legacyPath);
-    }
-    const activeLocation = legacyPath ?? readLocation();
-    const route = parseRoute(activeLocation, activeExtensions);
-    const loginHref = signInHref(activeLocation);
-    if (route.page === "signed-out") {
-      setMe(undefined);
-      setShown({ load, page: <SignIn error={route.error} nextHref={loginHref} /> });
-      return;
-    }
-    const routePath =
-      route.page === "extension" ? route.path : normalizeExtensionPathname(activeLocation);
-    try {
-      const signedIn = await api<Me>("/api/me");
-      if (!current()) return;
-      setMe(signedIn);
-      const page = await loadPage(route, signedIn, activeExtensions, onByoAlerts);
-      if (current()) setShown({ load, page, route: route.page, pathname: routePath });
-    } catch (error) {
-      if (!current()) return;
-      if (error instanceof SignedOut) {
-        setMe(undefined);
-        setShown({ load, page: <SignIn error={undefined} nextHref={loginHref} /> });
+  /** Shows the sign-in page, and forgets who was signed in. */
+  const showSignIn = useCallback((load: number, error: string | undefined, from: string) => {
+    signedIn.current = false;
+    setMe(undefined);
+    setShown({
+      load,
+      route: { page: "signed-out", error },
+      page: { content: <SignIn error={error} nextHref={signInHref(from)} /> },
+    });
+  }, []);
+
+  /**
+   * Loads the page the address names. `back` returns to where it was scrolled; `anew` shows the
+   * page's outline even on the address already shown.
+   */
+  const render = useCallback(
+    async ({ back = false, anew = false } = {}): Promise<void> => {
+      const activeExtensions = extensionsRef.current;
+      renders.current += 1;
+      const load = renders.current;
+      const current = () => renders.current === load;
+      const legacyPath = legacyHashToPath(window.location.hash || "");
+      if (legacyPath !== undefined && typeof window.history?.replaceState === "function") {
+        window.history.replaceState(null, "", legacyPath);
+      }
+      const activeLocation = legacyPath ?? readLocation();
+      const route = parseRoute(activeLocation, activeExtensions);
+      const moved = address.current !== activeLocation;
+      if (moved && address.current !== undefined) {
+        scrolls.current.set(address.current, window.scrollY);
+      }
+      address.current = activeLocation;
+      setMenuOpen(false);
+      if (route.page === "signed-out") {
+        showSignIn(load, route.error, activeLocation);
         return;
       }
-      setShown({
-        load,
-        page: <p role="alert">{errorText(error)}</p>,
-        route: route.page,
-        pathname: routePath,
-      });
-    }
-  }, [onByoAlerts]);
+      const outline = () => {
+        if (moved || anew) setShown({ load, route, scroll: 0 });
+      };
+      // Before the first answer there's no one to show a menu for, so no page's outline either.
+      if (signedIn.current) outline();
+      const scroll = moved && back ? scrolls.current.get(activeLocation) : undefined;
+      try {
+        const user = await api<Me>("/api/me");
+        if (!current()) return;
+        if (!signedIn.current) {
+          signedIn.current = true;
+          outline();
+        }
+        setMe(user);
+        const content = await loadPage(route, user, activeExtensions, onByoAlerts);
+        if (current()) setShown({ load, page: { content }, route, scroll });
+      } catch (error) {
+        if (!current()) return;
+        if (error instanceof SignedOut) showSignIn(load, undefined, activeLocation);
+        else setShown({ load, page: { error }, route });
+      }
+    },
+    [onByoAlerts, showSignIn],
+  );
+
+  const reload = useCallback((): Promise<void> => render(), [render]);
+  const retry = useCallback(() => void render({ anew: true }), [render]);
 
   const navigate = useCallback(
     (to: string): void => {
@@ -413,106 +324,171 @@ export function App({
             typeof res.body.error === "string"
               ? res.body.error
               : `Could not switch organization (${res.status}).`;
+          setMenuOpen(false);
           setShown((now) => ({ ...now, notice: message }));
           return;
         }
-        await render();
+        // The last organization's page goes at once.
+        scrolls.current.clear();
+        await render({ anew: true });
       } catch (error) {
         if (error instanceof SignedOut) {
-          setMe(undefined);
-          const loginHref = signInHref(readLocation());
-          setShown((now) => ({
-            ...now,
-            page: <SignIn error={undefined} nextHref={loginHref} />,
-          }));
+          renders.current += 1;
+          showSignIn(renders.current, undefined, readLocation());
           return;
         }
+        setMenuOpen(false);
         setShown((now) => ({ ...now, notice: errorText(error) }));
       } finally {
         setSwitchingTenant(false);
       }
     },
-    [render],
+    [render, showSignIn],
   );
 
   useEffect(() => {
-    const onPopState = () => void render();
+    const onPopState = () => void render({ back: true });
     const onHashChange = () => {
       if (legacyHashToPath(window.location.hash || "") !== undefined) {
         void render();
       }
     };
+    // index.html's own links: the logo, and the one that skips the menu.
     const lockup = document.querySelector<HTMLAnchorElement>(".sidebar .lockup");
+    const skip = document.querySelector<HTMLAnchorElement>(".skip-link");
     const onLockupClick = (event: MouseEvent) => {
-      if (
-        event.button !== 0 ||
-        event.defaultPrevented ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.altKey
-      ) {
-        return;
-      }
+      if (!isPlainClick(event)) return;
       event.preventDefault();
       navigate("/");
     };
+    const onSkipClick = (event: MouseEvent) => {
+      event.preventDefault();
+      document.getElementById("main")?.focus();
+    };
+    // A page loads after the browser would scroll back to where it was, so the router does that.
+    window.history.scrollRestoration = "manual";
     window.addEventListener("popstate", onPopState);
     window.addEventListener("hashchange", onHashChange);
     lockup?.addEventListener("click", onLockupClick);
+    skip?.addEventListener("click", onSkipClick);
     void render();
     return () => {
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("hashchange", onHashChange);
       lockup?.removeEventListener("click", onLockupClick);
+      skip?.removeEventListener("click", onSkipClick);
     };
   }, [navigate, render]);
 
   const controls = useMemo<PageControls>(
     () => ({
       navigate,
-      reload: render,
+      reload,
       renders: () => renders.current,
       notify: (message) =>
-        setShown((now) => (now.load === renders.current ? { ...now, notice: message } : now)),
+        setShown((now) =>
+          now.load === renders.current && now.page !== undefined
+            ? { ...now, notice: message }
+            : now,
+        ),
     }),
-    [navigate, render],
+    [navigate, reload],
   );
+
+  const { route, page } = shown;
+  const signedOut = route?.page === "signed-out";
+  const groups = me === undefined ? [] : navGroups(me, extensions, route);
+  const name = extensionName(groups, route);
+  const title = signedOut ? "Sign in" : route && (routeTitle(route) ?? name);
+
+  useEffect(() => {
+    document.title = title === undefined ? "LGTMoose" : `${title} · LGTMoose`;
+  }, [title]);
+
+  useLayoutEffect(() => {
+    if (shown.scroll !== undefined && shown.scroll !== window.scrollY) {
+      window.scrollTo(0, shown.scroll);
+    }
+  }, [shown]);
+
+  // The link or button that asked for this page may have gone with the last one: start from the
+  // page, not from the top of the document.
+  useEffect(() => {
+    if (shown.load > 1 && page !== undefined && document.activeElement === document.body) {
+      document.getElementById("main")?.focus({ preventScroll: true });
+    }
+  }, [shown.load, page]);
+
+  const organizationMenu =
+    me === undefined ? undefined : (
+      <OrgSwitcher
+        me={me}
+        switching={switchingTenant}
+        onSwitch={(tenantId) => void switchTenant(tenantId)}
+      />
+    );
+  const accountMenu = me === undefined ? undefined : <AccountMenu me={me} />;
+
+  let content: ReactNode;
+  let said: string | undefined;
+  if (page === undefined) {
+    content =
+      route === undefined ? (
+        <p className="muted">Loading…</p>
+      ) : (
+        <PageSkeleton route={route} name={name} />
+      );
+    if (route !== undefined) said = "Loading…";
+  } else if ("error" in page) {
+    content = <PageError title={title} message={errorText(page.error)} onRetry={retry} />;
+  } else {
+    content = page.content;
+    if (!signedOut) said = title;
+  }
 
   return (
     <PageProvider value={controls}>
-      {createPortal(
-        me === undefined ? undefined : (
-          <Nav
-            me={me}
-            page={shown.route}
-            activePathname={shown.pathname}
-            extensions={extensions}
-            navigate={navigate}
-          />
-        ),
-        nav,
-      )}
-      {createPortal(
-        me === undefined ? undefined : (
-          <Account
-            me={me}
-            switching={switchingTenant}
-            onSwitchTenant={(tenantId) => {
-              void switchTenant(tenantId);
-            }}
-          />
-        ),
-        account,
+      {createPortal(<NavLinks groups={groups} collapsed={collapsed} />, nav)}
+      {createPortal(organizationMenu, organization)}
+      {createPortal(accountMenu, account)}
+      {tools === undefined
+        ? undefined
+        : createPortal(
+            <>
+              {signedOut ? <ThemeToggle /> : undefined}
+              {me === undefined ? undefined : (
+                <>
+                  <CollapseButton collapsed={collapsed} onToggle={toggleCollapsed} />
+                  <Drawer open={menuOpen} onOpenChange={setMenuOpen}>
+                    {organizationMenu}
+                    <nav className="nav" aria-label="Pages">
+                      <NavLinks groups={groups} />
+                    </nav>
+                    <div className="account">{accountMenu}</div>
+                  </Drawer>
+                </>
+              )}
+            </>,
+            tools,
+          )}
+      {/* What a screen reader hears as the page changes: always there, so it's announced. */}
+      <p className="sr-only" role="status">
+        {said}
+      </p>
+      {route === undefined || me === undefined ? undefined : (
+        <>
+          <Breadcrumbs route={route} />
+          <PageTabs route={route} />
+        </>
       )}
       {shown.notice === undefined ? undefined : <p role="status">{shown.notice}</p>}
-      {me === undefined ||
-      shown.route === "signed-out" ||
-      (me.byoAlerts?.length ?? 0) === 0 ? undefined : (
+      {me === undefined || signedOut || (me.byoAlerts?.length ?? 0) === 0 ? undefined : (
         <ByoErrorBanner alerts={me.byoAlerts ?? []} owner={isActiveOwner(me)} />
       )}
       {/* A new page for each load: nothing typed or held on the last one, nor its error, carries over. */}
-      <PageBoundary key={shown.load}>{shown.page}</PageBoundary>
+      <PageBoundary key={shown.load} title={title} onRetry={retry}>
+        {content}
+      </PageBoundary>
     </PageProvider>
   );
 }
